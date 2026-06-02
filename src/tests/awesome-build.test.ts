@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest"
 import { buildAllPages } from "../awesome/build.ts"
 import type { Dataset, AwesomeRepo } from "../awesome/data.ts"
 import { BANNER } from "../awesome/render.ts"
+import { DOMAINS, REPO_TYPES, SUBDOMAINS_BY_DOMAIN, type Domain, type RepoType } from "../schema.ts"
 
 const repo = (over: Partial<AwesomeRepo>): AwesomeRepo => ({
     author: "acme", name: "thing", url: "https://github.com/acme/thing", stars: 100,
@@ -19,44 +20,56 @@ const dataset: Dataset = {
     resourceLists: [repo({ name: "awesome-x", domain: "Code", type: "Awesome List", stars: 999 })],
 }
 
+// Deterministic stub content (full key coverage) so the smoke test doesn't depend on authored prose.
+const content = {
+    SITE: { title: "Awesome AI Repos", tagline: "T", pitch: "PITCH", footer: "FOOT" },
+    DOMAIN_COPY: Object.fromEntries(DOMAINS.map(d => [d, { emoji: "✨", blurb: `blurb-${d}` }])) as any,
+    SUBDOMAIN_COPY: Object.fromEntries(DOMAINS.map(d =>
+        [d, Object.fromEntries(SUBDOMAINS_BY_DOMAIN[d as Domain].map(s => [s, `one-${s}`]))])) as any,
+    TYPE_COPY: Object.fromEntries(REPO_TYPES.map(t => [t, { emoji: "🔧", blurb: `blurb-${t}` }])) as any,
+    PAGE_COPY: {
+        byLanguage: { intro: "LANG" }, byTarget: { intro: "TGT" },
+        topStarred: { intro: "TOP" }, resourceLists: { intro: "RES" },
+    },
+}
+
 describe("buildAllPages", () => {
-    const files = buildAllPages(dataset)
+    const files = buildAllPages(dataset, content)
 
     it("produces the expected file set", () => {
-        const paths = [...files.keys()].sort()
-        expect(paths).toContain("README.md")
-        expect(paths).toContain("domains/code.md")
-        expect(paths).toContain("domains/other.md")
-        expect(paths).toContain("types/library.md")
-        expect(paths).toContain("by-language.md")
-        expect(paths).toContain("by-target.md")
-        expect(paths).toContain("top-starred.md")
-        expect(paths).toContain("resource-lists.md")
-    })
-
-    it("every generated file starts with the banner", () => {
-        for (const [path, content] of files) {
-            expect(content.startsWith(BANNER), `${path} missing banner`).toBe(true)
+        const paths = [...files.keys()]
+        for (const p of ["README.md", "domains/code.md", "domains/other.md", "types/library.md",
+            "by-language.md", "by-target.md", "top-starred.md", "resource-lists.md"]) {
+            expect(paths, `missing ${p}`).toContain(p)
         }
     })
 
-    it("README links to a domain file and a subdomain anchor", () => {
-        const readme = files.get("README.md")!
-        expect(readme).toContain("(domains/code.md)")
-        expect(readme).toContain("domains/code.md#generation")
+    it("every generated file starts with the banner", () => {
+        for (const [path, c] of files) expect(c.startsWith(BANNER), `${path}`).toBe(true)
     })
 
-    it("the Other domain page is flat (no line is a ## heading)", () => {
-        const lines = files.get("domains/other.md")!.split("\n")
-        expect(lines.some(l => l.startsWith("## "))).toBe(false)
+    it("README carries pitch, badges, stat table, and slash-subdomain deep-link", () => {
+        const r = files.get("README.md")!
+        expect(r).toContain("PITCH")
+        expect(r).toContain("![")                          // a badge
+        expect(r).toContain("| ")                          // a table row
+        expect(r).toContain("(domains/code.md)")
+        expect(r).toContain("domains/code.md#generation")
     })
 
-    it("resource lists never appear in tool pages", () => {
+    it("domain page has emoji H1 but plain subdomain headings", () => {
+        const code = files.get("domains/code.md")!
+        expect(code).toContain("# ✨ Code")
+        expect(code.split("\n")).toContain("## Generation")  // no emoji on subdomain heading
+    })
+
+    it("the Other domain page is flat (no ## heading)", () => {
+        expect(files.get("domains/other.md")!.split("\n").some(l => l.startsWith("## "))).toBe(false)
+    })
+
+    it("resource lists stay segregated; by-target excludes untargeted repos", () => {
         expect(files.get("domains/code.md")!).not.toContain("awesome-x")
         expect(files.get("resource-lists.md")!).toContain("awesome-x")
-    })
-
-    it("by-target excludes untargeted repos", () => {
         expect(files.get("by-target.md")!).not.toContain("gamma")
     })
 })
