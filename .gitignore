@@ -1,5 +1,20 @@
+# Dependencies
 node_modules/
+
+# Scraped data, sessions, logs
 data/
 .session/
-.env
 *.log
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local tooling / agent state (not part of the project)
+.claude/
+.serena/
+.playwright-mcp/
+
+# OS / editor cruft
+.DS_Store
