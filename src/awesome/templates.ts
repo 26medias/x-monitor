@@ -104,3 +104,64 @@ export function sectionedPage(vm: SectionedPageVM): string {
 export function topStarredPage(vm: TopStarredPageVM): string {
     return joinBlocks([banner(), `# ${vm.title}`, vm.intro, backLink(vm.backTo), vm.entries.join("\n")])
 }
+
+export interface TocItem { emoji?: string; label: string; link: string; count: number }
+export interface SubdomainTocGroup {
+    domain: string
+    flatLink?: string          // set for flat domains (e.g. "Other") instead of subs
+    flatCount?: number
+    subs?: TocItem[]
+}
+export interface ReadmePageVM {
+    title: string
+    tagline: string
+    pitch: string
+    footer: string
+    badges: BadgeSpec[]
+    statHeader: string[]
+    statRows: string[][]
+    byDomain: TocItem[]
+    byType: TocItem[]
+    bySubdomain: SubdomainTocGroup[]
+}
+
+function tocItem(i: TocItem): string {
+    const icon = i.emoji ? `${i.emoji} ` : ""
+    return `- ${icon}[${i.label}](${i.link}) — ${i.count}`
+}
+
+function subdomainToc(groups: SubdomainTocGroup[]): string {
+    return groups.map(g => {
+        if (g.flatLink) return `- **${g.domain}** → [${g.flatCount}](${g.flatLink})`
+        const subs = (g.subs ?? []).map(s => `  ${tocItem(s)}`).join("\n")
+        return `- **${g.domain}**\n${subs}`
+    }).join("\n")
+}
+
+export function readmePage(vm: ReadmePageVM): string {
+    return joinBlocks([
+        banner(),
+        `# ${vm.title}`,
+        `> ${vm.tagline}`,
+        badges(vm.badges),
+        vm.pitch,
+        "## At a glance",
+        table(vm.statHeader, vm.statRows),
+        "## Browse by Domain",
+        vm.byDomain.map(tocItem).join("\n"),
+        "## Browse by Subdomain",
+        subdomainToc(vm.bySubdomain),
+        "## Browse by Type",
+        vm.byType.map(tocItem).join("\n"),
+        "## More ways to browse",
+        [
+            "- [By Language](by-language.md)",
+            "- [By Target Tool](by-target.md)",
+            // "Top 200" assumes ≥ TOP_N (200) tools; the dataset has ~3,200, so this is safe.
+            // If tools ever drop below 200, the top-starred page H1 ("Top N") would differ from this label.
+            "- [Top 200 Most Starred](top-starred.md)",
+            "- [Resource Lists](resource-lists.md)",
+        ].join("\n"),
+        vm.footer,
+    ])
+}

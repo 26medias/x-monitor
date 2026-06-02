@@ -133,3 +133,47 @@ describe("topStarredPage", () => {
         expect(out).toContain("- one\n- two")
     })
 })
+
+import { readmePage, type ReadmePageVM } from "../awesome/templates.ts"
+
+const readmeVM: ReadmePageVM = {
+    title: "Awesome AI Repos",
+    tagline: "The best of AI, curated.",
+    pitch: "We tracked 4k+ repos so you don't have to.",
+    footer: "Generated automatically. Browse the live site.",
+    badges: [{ label: "repos", message: "3475", color: "blue" }],
+    statHeader: ["Metric", "Value"],
+    statRows: [["Repos", "3,475"], ["Domains", "19"]],
+    byDomain: [{ emoji: "💻", label: "Code", link: "domains/code.md", count: 664 }],
+    byType: [{ emoji: "📦", label: "Library", link: "types/library.md", count: 433 }],
+    bySubdomain: [
+        { domain: "Code", subs: [{ label: "Generation", link: "domains/code.md#generation", count: 59 }] },
+        { domain: "Other", flatLink: "domains/other.md", flatCount: 124 },
+    ],
+}
+
+describe("readmePage", () => {
+    const out = readmePage(readmeVM)
+    it("leads with banner, H1 title, tagline, badges, pitch", () => {
+        expect(out.startsWith("<!-- generated")).toBe(true)
+        expect(out).toContain("# Awesome AI Repos")
+        expect(out).toContain("The best of AI, curated.")
+        expect(out).toContain("![repos]")
+        expect(out).toContain("We tracked 4k+ repos so you don't have to.")
+    })
+    it("includes a stat table", () => {
+        expect(out).toContain("| Metric | Value |")
+        expect(out).toContain("| Repos | 3,475 |")
+    })
+    it("renders the three TOCs: domains and types with emoji, subdomains deep-linked", () => {
+        expect(out).toContain("- 💻 [Code](domains/code.md) — 664")
+        expect(out).toContain("- 📦 [Library](types/library.md) — 433")
+        expect(out).toContain("  - [Generation](domains/code.md#generation) — 59")
+        expect(out).toContain("- **Other** → [124](domains/other.md)")
+    })
+    it("includes the More-ways links and the footer", () => {
+        expect(out).toContain("[By Language](by-language.md)")
+        expect(out).toContain("[Resource Lists](resource-lists.md)")
+        expect(out).toContain("Generated automatically. Browse the live site.")
+    })
+})
