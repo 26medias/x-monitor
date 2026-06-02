@@ -115,3 +115,78 @@ describe("compareRepos / sorted", () => {
         expect(input).toEqual(copy)
     })
 })
+
+import {
+    byDomain, byType, byLanguage, byTarget, topStarred, resourceListsByDomain,
+} from "../awesome/data.ts"
+
+describe("byDomain", () => {
+    it("groups by domain then subdomain in schema order, Other last", () => {
+        const tools = [
+            repo({ domain: "Code", subdomain: "Other", stars: 5_000 }),
+            repo({ domain: "Code", subdomain: "Generation", stars: 10 }),
+            repo({ domain: "Code", subdomain: "Review", stars: 20 }),
+        ]
+        const groups = byDomain(tools)
+        const code = groups.find(g => g.domain === "Code")!
+        expect(code.total).toBe(3)
+        // Generation precedes Review precedes Other (schema order), even though Other has more stars
+        expect(code.subgroups.map(s => s.subdomain)).toEqual(["Generation", "Review", "Other"])
+    })
+    it("omits domains with no repos", () => {
+        const groups = byDomain([repo({ domain: "Code", subdomain: "Generation" })])
+        expect(groups.every(g => g.total > 0)).toBe(true)
+        expect(groups.find(g => g.domain === "Gaming")).toBeUndefined()
+    })
+})
+
+describe("byType", () => {
+    it("orders types by schema declaration order", () => {
+        const groups = byType([
+            repo({ type: "Library" }),
+            repo({ type: "Application" }),
+        ])
+        // schema.ts lists Application before Library
+        expect(groups.map(g => g.name)).toEqual(["Application", "Library"])
+    })
+})
+
+describe("byLanguage", () => {
+    it("orders by count desc, empty language becomes Unknown placed last", () => {
+        const groups = byLanguage([
+            repo({ language: "Python" }), repo({ language: "Python" }),
+            repo({ language: "Rust" }),
+            repo({ language: "" }),
+        ])
+        expect(groups.map(g => g.name)).toEqual(["Python", "Rust", "Unknown"])
+    })
+})
+
+describe("byTarget", () => {
+    it("fans a multi-target repo into each target, drops untargeted repos", () => {
+        const groups = byTarget([
+            repo({ name: "multi", targets: ["Claude Code", "Cursor"] }),
+            repo({ name: "none", targets: [] }),
+        ])
+        const names = groups.map(g => g.name).sort()
+        expect(names).toEqual(["Claude Code", "Cursor"])
+        expect(groups.flatMap(g => g.repos.map(r => r.name))).not.toContain("none")
+    })
+})
+
+describe("topStarred", () => {
+    it("returns the n highest by total order", () => {
+        const tools = [repo({ stars: 1 }), repo({ stars: 9 }), repo({ stars: 5 })]
+        expect(topStarred(tools, 2).map(r => r.stars)).toEqual([9, 5])
+    })
+})
+
+describe("resourceListsByDomain", () => {
+    it("groups by domain in schema order", () => {
+        const groups = resourceListsByDomain([
+            repo({ domain: "Code" }), repo({ domain: "Text" }),
+        ])
+        // DOMAINS lists Text (index 3) before Code (index 4): schema order wins over input order
+        expect(groups.map(g => g.name)).toEqual(["Text", "Code"])
+    })
+})

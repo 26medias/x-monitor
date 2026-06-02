@@ -376,9 +376,10 @@ describe("topStarred", () => {
 describe("resourceListsByDomain", () => {
     it("groups by domain in schema order", () => {
         const groups = resourceListsByDomain([
-            repo({ domain: "Text" }), repo({ domain: "Code" }),
+            repo({ domain: "Code" }), repo({ domain: "Text" }),
         ])
-        expect(groups.map(g => g.name)).toEqual(["Code", "Text"])
+        // DOMAINS lists Text (index 3) before Code (index 4): schema order wins over input order
+        expect(groups.map(g => g.name)).toEqual(["Text", "Code"])
     })
 })
 ```
