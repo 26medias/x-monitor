@@ -84,3 +84,34 @@ describe("loadRepoRecords", () => {
         await rm(dir!, { recursive: true, force: true })
     })
 })
+
+import { compareRepos, sorted, type AwesomeRepo } from "../awesome/data.ts"
+
+const repo = (over: Partial<AwesomeRepo>): AwesomeRepo => ({
+    author: "a", name: "n", url: "https://github.com/a/n", stars: 0,
+    description: "", domain: "Code", subdomain: "Generation", type: "Library",
+    language: "Python", targets: [], ...over,
+})
+
+describe("compareRepos / sorted", () => {
+    it("orders by stars desc, then name case-insensitive, then url", () => {
+        const a = repo({ name: "Zeta", stars: 100, url: "https://github.com/x/1" })
+        const b = repo({ name: "alpha", stars: 100, url: "https://github.com/x/2" })
+        const c = repo({ name: "beta", stars: 50, url: "https://github.com/x/3" })
+        const out = sorted([c, a, b])
+        expect(out.map(r => r.name)).toEqual(["alpha", "Zeta", "beta"])
+    })
+    it("breaks exact name ties by url", () => {
+        const a = repo({ name: "same", stars: 10, url: "https://github.com/a/z" })
+        const b = repo({ name: "same", stars: 10, url: "https://github.com/a/a" })
+        expect(sorted([a, b]).map(r => r.url)).toEqual([
+            "https://github.com/a/a", "https://github.com/a/z",
+        ])
+    })
+    it("sorted does not mutate its input", () => {
+        const input = [repo({ stars: 1 }), repo({ stars: 9 })]
+        const copy = [...input]
+        sorted(input)
+        expect(input).toEqual(copy)
+    })
+})

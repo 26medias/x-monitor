@@ -67,3 +67,14 @@ export function buildDataset(records: RepoRecord[]): Dataset {
     }
     return { tools, resourceLists }
 }
+
+export function compareRepos(a: AwesomeRepo, b: AwesomeRepo): number {
+    if (b.stars !== a.stars) return b.stars - a.stars
+    const n = a.name.localeCompare(b.name, "en-US", { sensitivity: "base" })
+    if (n !== 0) return n
+    return a.url < b.url ? -1 : a.url > b.url ? 1 : 0
+}
+
+export function sorted(repos: AwesomeRepo[]): AwesomeRepo[] {
+    return [...repos].sort(compareRepos)
+}
