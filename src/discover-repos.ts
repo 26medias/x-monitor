@@ -1,0 +1,294 @@
+// src/discover-repos.ts
+import "dotenv/config"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { authenticate } from "./auth.ts"
+import { connectBrowser, delay, rand } from "./browser.ts"
+import { classifyPosts, makeGeminiClient } from "./classify.ts"
+import { scrapeFeed } from "./scrape-feed.ts"
+import { scrapePostPage } from "./scrape-post.ts"
+import { Logger } from "./log.ts"
+import { fetchRepoInfo, parseGitHubRepo, resolveUrl, type GitHubRepo } from "./resolve-links.ts"
+import type { CliOptions, Post } from "./types.ts"
+import { CSV_HEADER, recordToCsvLine, loadExistingUrls, type RepoRecord } from "./csv.ts"
+import { classifyRepos, type RepoForClassification } from "./classify-repo.ts"
+
+/* ── Link collection ────────────────────────────────────────────── */
+
+interface LinkWithContext {
+    url: string
+    tweetText: string
+    sourcePostId: string
+    sourcePostUrl: string
+    qualifiesForLike: boolean
+}
+
+function collectLinks(posts: Post[]): LinkWithContext[] {
+    const seen = new Set<string>()
+    const out: LinkWithContext[] = []
+    for (const post of posts) {
+        for (const link of post.links) {
+            if (seen.has(link)) continue
+            seen.add(link)
+            out.push({ url: link, tweetText: post.text, sourcePostId: post.id, sourcePostUrl: post.url, qualifiesForLike: true })
+        }
+        for (const c of post.comments) {
+            const sameAuthor = c.author.handle === post.author.handle
+            for (const link of c.links) {
+                if (seen.has(link)) continue
+                seen.add(link)
+                out.push({ url: link, tweetText: c.text, sourcePostId: post.id, sourcePostUrl: post.url, qualifiesForLike: sameAuthor })
+            }
+        }
+    }
+    return out
+}
+
+/* ── Repo resolution ─────────────────────────────────────────────── */
+
+interface ResolvedRepo {
+    repo: GitHubRepo
+    tweetText: string
+    sourcePostId: string
+    sourcePostUrl: string
+    qualifiesForLike: boolean
+}
+
+/* ── CLI ─────────────────────────────────────────────────────────── */
+
+interface DiscoverOptions extends CliOptions {
+    like: boolean
+    timer: number
+    timerVariation: number
+}
+
+function parseFlags(argv: string[]): DiscoverOptions {
+    const out: DiscoverOptions = { subject: "AI", maxPosts: 10, topComments: 20, threshold: 0.7, like: false, timer: 0, timerVariation: 0 }
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i], next = argv[i + 1]
+        if (a === "--subject" && next) { out.subject = next; i++ }
+        else if (a === "--max-posts" && next) { out.maxPosts = parseInt(next, 10); i++ }
+        else if (a === "--top-comments" && next) { out.topComments = parseInt(next, 10); i++ }
+        else if (a === "--threshold" && next) { out.threshold = parseFloat(next); i++ }
+        else if (a === "--like") out.like = true
+        else if (a === "--timer" && next) { out.timer = parseInt(next, 10); i++ }
+        else if (a === "--timer-variation" && next) { out.timerVariation = parseInt(next, 10); i++ }
+    }
+    return out
+}
+
+/* ── Core run ────────────────────────────────────────────────────── */
+
+interface RunContext {
+    opts: DiscoverOptions
+    rootDir: string
+    csvPath: string
+    logger: Logger
+    cdpUrl: string
+    geminiKey: string
+    ghToken: string | undefined
+}
+
+async function runOnce(ctx: RunContext): Promise<number> {
+    const { opts, rootDir, csvPath, logger, cdpUrl, geminiKey, ghToken } = ctx
+
+    let launched
+    try {
+        launched = await connectBrowser({ cdpUrl })
+    } catch (e) {
+        logger.error("connect", `cannot connect to Chrome at ${cdpUrl}. run ./start-chrome.sh first — ${(e as Error).message}`)
+        return 1
+    }
+
+    try {
+        await authenticate({ page: launched.page, logger })
+
+        // 1. Scrape feed
+        logger.info(`scraping feed (max ${opts.maxPosts})`)
+        const feedPosts = await scrapeFeed(launched.page, opts.maxPosts, opts.subject, logger)
+        logger.info(`scanned ${feedPosts.length} posts`)
+
+        // 2. Classify
+        const client = makeGeminiClient(geminiKey)
+        logger.info(`classifying against "${opts.subject}"`)
+        const classifications = await classifyPosts(feedPosts, opts.subject, client)
+        for (const p of feedPosts) {
+            const c = classifications.get(p.id)
+            if (c) p.category = c
+        }
+        const matchedPosts = feedPosts.filter((p) => p.category.matched)
+        logger.info(`${matchedPosts.length} of ${feedPosts.length} matched`)
+
+        // 3. Scrape post pages (full text + comments)
+        const fullPosts: Post[] = []
+        for (let i = 0; i < matchedPosts.length; i++) {
+            const post = matchedPosts[i]
+            try {
+                const full = await scrapePostPage(launched.page, post, opts.topComments, logger)
+                fullPosts.push(full)
+                logger.info(`[${i + 1}/${matchedPosts.length}] @${full.author.handle}: scraped`)
+                await delay(3000, 6000)
+            } catch (e) {
+                logger.error("post", (e as Error).message, post.id)
+            }
+        }
+
+        // 4. Collect links and resolve to GitHub repos
+        const links = collectLinks(fullPosts)
+        logger.info(`resolving ${links.length} unique links`)
+
+        const existingUrls = await loadExistingUrls(csvPath)
+        const resolved: ResolvedRepo[] = []
+
+        for (let i = 0; i < links.length; i++) {
+            const { url, tweetText, sourcePostId, sourcePostUrl, qualifiesForLike } = links[i]
+            try {
+                const finalUrl = await resolveUrl(url)
+                const parsed = parseGitHubRepo(finalUrl)
+                if (!parsed) continue
+
+                const repoUrl = `https://github.com/${parsed.owner}/${parsed.name}`.toLowerCase()
+                if (existingUrls.has(repoUrl)) {
+                    logger.info(`  [${i + 1}/${links.length}] ${repoUrl} (already tracked)`)
+                    continue
+                }
+
+                const info = await fetchRepoInfo(parsed.owner, parsed.name, ghToken)
+                if (!info) {
+                    logger.warn(`  [${i + 1}/${links.length}] ${repoUrl} — not found on GitHub`)
+                    continue
+                }
+
+                resolved.push({ repo: info, tweetText, sourcePostId, sourcePostUrl, qualifiesForLike })
+                existingUrls.add(info.url.toLowerCase())
+                logger.info(`  [${i + 1}/${links.length}] ${info.url} ★${info.stars}`)
+            } catch (e) {
+                logger.warn(`  [${i + 1}/${links.length}] failed: ${url} — ${(e as Error).message}`)
+            }
+        }
+
+        if (resolved.length === 0) {
+            logger.info("no new GitHub repos discovered")
+            return 0
+        }
+
+        // 5. Like posts that link to GitHub repos
+        if (opts.like) {
+            const postUrlsToLike = new Set<string>()
+            for (const r of resolved) {
+                if (r.qualifiesForLike) postUrlsToLike.add(r.sourcePostUrl)
+            }
+            if (postUrlsToLike.size > 0) {
+                logger.info(`liking ${postUrlsToLike.size} posts`)
+                for (const postUrl of postUrlsToLike) {
+                    try {
+                        await launched.page.goto(postUrl, { waitUntil: "domcontentloaded" })
+                        await delay(1500, 3000)
+                        const likeBtn = launched.page.locator('article [data-testid="like"]').first()
+                        if (await likeBtn.isVisible({ timeout: 3000 })) {
+                            await likeBtn.click()
+                            logger.info(`  liked ${postUrl}`)
+                            await delay(1000, 2000)
+                        } else {
+                            logger.info(`  ${postUrl} (already liked)`)
+                        }
+                    } catch (e) {
+                        logger.warn(`  failed to like ${postUrl}: ${(e as Error).message}`)
+                    }
+                }
+            }
+        }
+
+        // 6. Classify with Gemini (multi-facet)
+        logger.info(`classifying ${resolved.length} repos`)
+        const forClassifier: RepoForClassification[] = resolved.map((r, i) => ({
+            idx: i,
+            owner: r.repo.owner,
+            name: r.repo.name,
+            ghDescription: r.repo.description,
+            language: r.repo.language,
+            topics: r.repo.topics,
+            tweetText: r.tweetText,
+        }))
+        const classMap = await classifyRepos(forClassifier, client)
+        if (classMap.size < forClassifier.length) {
+            logger.warn(`classifier returned ${classMap.size}/${forClassifier.length} entries; using fallbacks for missing rows`)
+        }
+
+        // 7. Append to CSV
+        const newRows: RepoRecord[] = resolved.map((r, i) => {
+            const c = classMap.get(i)
+            return {
+                repo_author: r.repo.owner,
+                repo_name: r.repo.name,
+                repo_url: r.repo.url,
+                stars: String(r.repo.stars),
+                postid: r.sourcePostId,
+                description: c?.description ?? r.repo.description,
+                domain: c?.domain ?? "Other",
+                subdomain: c?.subdomain ?? "Other",
+                repo_type: c?.repo_type ?? "Library",
+                language: r.repo.language ?? "",
+                platforms: (c?.platforms ?? []).join(";"),
+                targets: (c?.targets ?? []).join(";"),
+                is_resource_list: String(c?.is_resource_list ?? false),
+            }
+        })
+
+        await mkdir(join(rootDir, "data"), { recursive: true })
+        let csv: string
+        try {
+            csv = await readFile(csvPath, "utf8")
+            if (!csv.endsWith("\n")) csv += "\n"
+        } catch {
+            csv = CSV_HEADER + "\n"
+        }
+        csv += newRows.map(recordToCsvLine).join("\n") + "\n"
+        await writeFile(csvPath, csv, "utf8")
+
+        logger.info(`wrote ${newRows.length} new repos to ${csvPath}`)
+        for (const row of newRows) {
+            logger.info(`  ${row.repo_author}/${row.repo_name} [${row.domain}/${row.subdomain} · ${row.repo_type} · ${row.language || "?"}]`)
+        }
+        return 0
+    } catch (e) {
+        logger.error("fatal", (e as Error).message)
+        return 1
+    } finally {
+        await launched.close()
+    }
+}
+
+/* ── Main ────────────────────────────────────────────────────────── */
+
+async function main(): Promise<number> {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const rootDir = resolve(here, "..")
+    const csvPath = join(rootDir, "data", "github-repos.csv")
+    const opts = parseFlags(process.argv.slice(2))
+    const logger = new Logger()
+
+    const geminiKey = process.env.GEMINI_API_KEY
+    if (!geminiKey) { logger.error("config", "GEMINI_API_KEY required in .env"); return 1 }
+
+    const cdpUrl = process.env.CDP_URL ?? "http://localhost:9222"
+    const ghToken = process.env.GITHUB_TOKEN
+    const ctx: RunContext = { opts, rootDir, csvPath, logger, cdpUrl, geminiKey, ghToken }
+
+    let lastCode = 0
+    while (true) {
+        logger.info(`── run started at ${new Date().toISOString()} ──`)
+        lastCode = await runOnce(ctx)
+
+        if (opts.timer <= 0) return lastCode
+
+        const variation = opts.timerVariation > 0 ? rand(-opts.timerVariation, opts.timerVariation) : 0
+        const waitMin = Math.max(1, opts.timer + variation)
+        const waitMs = waitMin * 60_000
+        logger.info(`next run in ~${Math.round(waitMin)} minutes`)
+        await new Promise((r) => setTimeout(r, waitMs))
+    }
+}
+
+main().then((code) => process.exit(code), (e) => { console.error(e); process.exit(1) })

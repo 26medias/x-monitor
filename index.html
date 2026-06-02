@@ -1,0 +1,1118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Repos Observatory</title>
+<meta name="description" content="Curated open-source AI repositories discovered from X/Twitter. Search and filter by domain, language, type, and star count.">
+
+<!-- Open Graph -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="AI Repos Observatory">
+<meta property="og:title" content="AI Repos Observatory">
+<meta property="og:description" content="Curated open-source AI repositories discovered from X/Twitter. Search and filter by domain, language, type, and star count.">
+<meta property="og:url" content="https://gh-ai.leap-forward.ca/">
+<meta property="og:image" content="https://gh-ai.leap-forward.ca/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+
+<!-- Twitter Card -->
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="AI Repos Observatory">
+<meta name="twitter:description" content="Curated open-source AI repositories discovered from X/Twitter. Search and filter by domain, language, type, and star count.">
+<meta name="twitter:image" content="https://gh-ai.leap-forward.ca/og-image.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=IBM+Plex+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+    --bg-deep: #0a0c10;
+    --bg-surface: #12151c;
+    --bg-card: #181c25;
+    --bg-card-hover: #1e2330;
+    --border: #252a36;
+    --border-hover: #3a4158;
+    --text-primary: #e4e8f1;
+    --text-secondary: #8890a4;
+    --text-muted: #565e74;
+    --accent: #38d9a9;
+    --accent-dim: #2bc49a;
+    --accent-glow: rgba(56, 217, 169, 0.12);
+    --star-color: #f0b429;
+    --star-dim: rgba(240, 180, 41, 0.15);
+    --danger: #ff6b6b;
+    --radius: 10px;
+    --radius-sm: 6px;
+}
+
+html {
+    background: var(--bg-deep);
+    color: var(--text-primary);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+}
+
+body {
+    min-height: 100vh;
+    background:
+        radial-gradient(ellipse 80% 50% at 50% -20%, rgba(56, 217, 169, 0.04), transparent),
+        radial-gradient(ellipse 60% 40% at 80% 110%, rgba(240, 180, 41, 0.03), transparent),
+        var(--bg-deep);
+}
+
+/* --- HEADER --- */
+.header {
+    padding: 48px 40px 0;
+    max-width: 1600px;
+    margin: 0 auto;
+}
+
+.header h1 {
+    font-family: 'Syne', sans-serif;
+    font-weight: 800;
+    font-size: 42px;
+    letter-spacing: -1.5px;
+    line-height: 1.1;
+    background: linear-gradient(135deg, var(--text-primary) 0%, var(--accent) 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+}
+
+.header .subtitle {
+    font-size: 13px;
+    color: var(--text-muted);
+    margin-top: 8px;
+    font-weight: 300;
+    letter-spacing: 0.5px;
+}
+
+.stats-bar {
+    display: flex;
+    gap: 24px;
+    margin-top: 20px;
+    padding: 16px 0;
+    border-bottom: 1px solid var(--border);
+}
+
+.stat {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.stat-value {
+    font-family: 'Syne', sans-serif;
+    font-weight: 700;
+    font-size: 22px;
+    color: var(--accent);
+}
+
+.stat-label {
+    font-size: 11px;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+
+/* --- FILTERS --- */
+.filters {
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: 24px 40px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.filter-row {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.search-box {
+    position: relative;
+    flex: 1;
+    min-width: 280px;
+    max-width: 480px;
+}
+
+.search-box svg {
+    position: absolute;
+    left: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    width: 16px;
+    height: 16px;
+    pointer-events: none;
+}
+
+.search-box input {
+    width: 100%;
+    padding: 12px 16px 12px 42px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text-primary);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.search-box input::placeholder {
+    color: var(--text-muted);
+}
+
+.search-box input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+.sort-select {
+    padding: 12px 36px 12px 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--text-primary);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 13px;
+    outline: none;
+    cursor: pointer;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23565e74' stroke-width='2'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    transition: border-color 0.2s;
+}
+
+.sort-select:focus {
+    border-color: var(--accent);
+}
+
+.star-filter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.star-filter input[type="number"] {
+    width: 90px;
+    padding: 10px 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 12px;
+    outline: none;
+    transition: border-color 0.2s;
+}
+
+.star-filter input[type="number"]:focus {
+    border-color: var(--accent);
+}
+
+.star-filter input[type="number"]::-webkit-inner-spin-button {
+    opacity: 0.3;
+}
+
+/* --- FACET FILTERS --- */
+.facet-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 16px;
+}
+.facet-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-family: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    position: relative;
+}
+.facet-button:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--border-hover);
+    color: var(--text-primary);
+}
+.facet-button.has-selection {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-glow);
+}
+.facet-button .chevron {
+    font-size: 10px;
+    opacity: 0.7;
+}
+.facet-button .badge {
+    background: var(--accent);
+    color: var(--bg-deep);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    margin-left: 2px;
+}
+.facet-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    user-select: none;
+}
+.facet-toggle:hover {
+    background: var(--bg-card-hover);
+    color: var(--text-primary);
+}
+.facet-toggle input {
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+.facet-toggle.checked {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-glow);
+}
+
+.facet-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    width: 260px;
+    max-height: 360px;
+    overflow-y: auto;
+    z-index: 100;
+    padding: 6px 0;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    font-size: 12px;
+}
+.popover-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    cursor: pointer;
+    color: var(--text-primary);
+}
+.popover-row:hover {
+    background: var(--bg-card-hover);
+}
+.popover-row input {
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+.popover-row .label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.popover-row .count {
+    color: var(--text-muted);
+    font-size: 11px;
+}
+.popover-group-header {
+    padding: 8px 12px 4px;
+    color: var(--text-muted);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    font-weight: 600;
+}
+
+.active-chips-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 12px;
+    min-height: 0;
+}
+.active-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--accent-glow);
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-family: inherit;
+}
+.active-chip .facet-name {
+    color: var(--text-muted);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+.active-chip button {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 0;
+    transition: color 0.15s ease;
+}
+.active-chip button:hover {
+    color: var(--danger);
+}
+.clear-all-link {
+    margin-left: auto;
+    color: var(--text-muted);
+    background: none;
+    border: none;
+    font-family: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    text-decoration: underline;
+    align-self: center;
+}
+.clear-all-link:hover {
+    color: var(--text-primary);
+}
+
+/* --- CARD TAGS (replaces single .card-cat) --- */
+.card-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex: 1;
+}
+.card-tag {
+    background: var(--bg-card-hover);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 10px;
+    font-family: inherit;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+}
+.card-tag.domain {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-glow);
+}
+
+/* --- GRID --- */
+.grid-container {
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: 8px 40px 80px;
+}
+
+.results-info {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-bottom: 16px;
+    padding-left: 2px;
+}
+
+.results-info span {
+    color: var(--accent);
+    font-weight: 500;
+}
+
+.grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    gap: 14px;
+}
+
+/* --- CARD --- */
+.card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px;
+    cursor: pointer;
+    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    position: relative;
+    overflow: hidden;
+    text-decoration: none;
+    color: inherit;
+    animation: cardIn 0.35s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes cardIn {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
+}
+
+.card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    opacity: 0;
+    transition: opacity 0.3s;
+}
+
+.card:hover {
+    border-color: var(--border-hover);
+    background: var(--bg-card-hover);
+    transform: translateY(-2px);
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+}
+
+.card:hover::before {
+    opacity: 1;
+}
+
+.card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.card-identity {
+    flex: 1;
+    min-width: 0;
+}
+
+.card-author {
+    font-size: 11px;
+    color: var(--text-muted);
+    letter-spacing: 0.3px;
+    margin-bottom: 4px;
+}
+
+.card-name {
+    font-family: 'Syne', sans-serif;
+    font-weight: 700;
+    font-size: 17px;
+    line-height: 1.3;
+    color: var(--text-primary);
+    word-break: break-word;
+}
+
+.card-stars {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    background: var(--star-dim);
+    border-radius: 16px;
+    font-size: 12px;
+    color: var(--star-color);
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.card-stars svg {
+    width: 12px;
+    height: 12px;
+    fill: var(--star-color);
+}
+
+.card-desc {
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--text-secondary);
+    font-weight: 300;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.card-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: auto;
+    padding-top: 4px;
+}
+
+.card-link {
+    font-size: 11px;
+    color: var(--text-muted);
+    transition: color 0.2s;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.card:hover .card-link {
+    color: var(--accent);
+}
+
+/* --- EMPTY STATE --- */
+.empty-state {
+    grid-column: 1 / -1;
+    text-align: center;
+    padding: 80px 20px;
+}
+
+.empty-state .icon {
+    font-size: 48px;
+    margin-bottom: 16px;
+    opacity: 0.3;
+}
+
+.empty-state p {
+    color: var(--text-muted);
+    font-size: 14px;
+}
+
+.empty-state .clear-btn {
+    margin-top: 16px;
+    display: inline-block;
+    padding: 8px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    background: transparent;
+    cursor: pointer;
+    font-family: inherit;
+    font-size: 12px;
+    transition: all 0.2s;
+}
+
+.empty-state .clear-btn:hover {
+    background: var(--accent-glow);
+    border-color: var(--accent);
+}
+
+/* --- LOADING --- */
+.loading {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 60vh;
+    gap: 20px;
+}
+
+.loading .spinner {
+    width: 32px;
+    height: 32px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.loading p {
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+/* --- SCROLLBAR --- */
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-track { background: var(--bg-deep); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--border-hover); }
+
+/* --- RESPONSIVE --- */
+@media (max-width: 768px) {
+    .header { padding: 32px 20px 0; }
+    .header h1 { font-size: 28px; }
+    .filters { padding: 20px; }
+    .grid-container { padding: 8px 20px 60px; }
+    .grid { grid-template-columns: 1fr; }
+    .stats-bar { gap: 16px; flex-wrap: wrap; }
+    .filter-row { flex-direction: column; align-items: stretch; }
+    .search-box { max-width: none; }
+    .facet-popover { width: calc(100vw - 40px); max-width: 320px; }
+}
+</style>
+</head>
+<body>
+
+<div class="header">
+    <h1>AI Repos Observatory</h1>
+    <p class="subtitle">Curated open-source AI repositories discovered from X/Twitter</p>
+    <div class="stats-bar" id="statsBar">
+        <div class="stat">
+            <span class="stat-value" id="totalRepos">-</span>
+            <span class="stat-label">repos</span>
+        </div>
+        <div class="stat">
+            <span class="stat-value" id="totalDomains">-</span>
+            <span class="stat-label">domains</span>
+        </div>
+        <div class="stat">
+            <span class="stat-value" id="totalLanguages">-</span>
+            <span class="stat-label">languages</span>
+        </div>
+        <div class="stat">
+            <span class="stat-value" id="totalStars">-</span>
+            <span class="stat-label">total stars</span>
+        </div>
+    </div>
+</div>
+
+<div class="filters">
+    <div class="filter-row">
+        <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            <input type="text" id="searchInput" placeholder="Search repos, authors, descriptions..." autocomplete="off">
+        </div>
+        <select class="sort-select" id="sortSelect">
+            <option value="stars-desc">Stars (high to low)</option>
+            <option value="stars-asc">Stars (low to high)</option>
+            <option value="name-asc">Name (A-Z)</option>
+            <option value="name-desc">Name (Z-A)</option>
+        </select>
+        <div class="star-filter">
+            <span>Stars</span>
+            <input type="number" id="minStars" placeholder="min" min="0">
+            <span>&ndash;</span>
+            <input type="number" id="maxStars" placeholder="max" min="0">
+        </div>
+    </div>
+    <div class="facet-row" id="facetRow"></div>
+    <div class="active-chips-row" id="activeChipsRow"></div>
+</div>
+
+<div class="grid-container">
+    <div class="results-info" id="resultsInfo"></div>
+    <div class="grid" id="grid">
+        <div class="loading">
+            <div class="spinner"></div>
+            <p>Loading repositories...</p>
+        </div>
+    </div>
+</div>
+
+<script>
+let allRepos = [];
+let facetCounts = { domain: new Map(), subdomain: new Map(), repo_type: new Map(), language: new Map(), platforms: new Map(), targets: new Map() };
+const state = {
+    domain: new Set(),
+    subdomain: new Set(),
+    repo_type: new Set(),
+    language: new Set(),
+    platforms: new Set(),
+    targets: new Set(),
+    hideResourceLists: false,
+};
+
+function formatStars(n) {
+    if (!n && n !== 0) return null;
+    if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k';
+    return n.toString();
+}
+
+function formatTotalStars(n) {
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
+    if (n >= 1_000) return (n / 1_000).toFixed(0) + 'k';
+    return n.toString();
+}
+
+function escapeHtml(str) {
+    const d = document.createElement('div');
+    d.textContent = str;
+    return d.innerHTML;
+}
+
+const FACET_LABELS = {
+    domain: 'Domain',
+    subdomain: 'Subdomain',
+    repo_type: 'Type',
+    language: 'Language',
+    platforms: 'Platforms',
+    targets: 'Targets',
+};
+const FACET_ORDER = ['domain', 'subdomain', 'repo_type', 'language', 'platforms', 'targets'];
+
+function buildFilterBar() {
+    const row = document.getElementById('facetRow');
+    const buttons = FACET_ORDER.map((facet) => `
+        <div class="facet-wrap" style="position: relative;">
+            <button class="facet-button" data-facet="${facet}" onclick="openFacetPopover('${facet}')">
+                <span>${FACET_LABELS[facet]}</span>
+                <span class="badge" style="display:none"></span>
+                <span class="chevron">▾</span>
+            </button>
+        </div>
+    `).join('');
+    const toggle = `
+        <label class="facet-toggle" id="resourceListToggle">
+            <input type="checkbox" id="hideResourceListsInput" onchange="toggleHideResourceLists()">
+            <span>Hide resource lists</span>
+        </label>
+    `;
+    row.innerHTML = buttons + toggle;
+    renderActiveChips();
+}
+
+function openFacetPopover(facet) {
+    const existing = document.querySelector('.facet-popover');
+    const sameOpen = existing && existing.dataset.facet === facet;
+    closePopovers();
+    if (sameOpen) return;
+    const button = document.querySelector(`.facet-button[data-facet="${facet}"]`);
+    if (!button) return;
+    const popover = document.createElement('div');
+    popover.className = 'facet-popover';
+    popover.dataset.facet = facet;
+    popover.innerHTML = renderPopoverBody(facet);
+    button.parentElement.appendChild(popover);
+}
+
+function closePopovers() {
+    document.querySelectorAll('.facet-popover').forEach((p) => p.remove());
+}
+
+function renderPopoverBody(facet) {
+    const selected = state[facet];
+    if (facet === 'subdomain') {
+        const allowedDomains = state.domain.size > 0 ? state.domain : new Set(facetCounts.domain.keys());
+        const byDomain = new Map();
+        for (const r of allRepos) {
+            if (!allowedDomains.has(r.domain)) continue;
+            if (!byDomain.has(r.domain)) byDomain.set(r.domain, new Map());
+            const m = byDomain.get(r.domain);
+            m.set(r.subdomain, (m.get(r.subdomain) || 0) + 1);
+        }
+        const groups = [...byDomain.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        return groups.map(([dom, m]) => {
+            const entries = [...m.entries()].sort((a, b) => b[1] - a[1]);
+            const items = entries.map(([val, count]) => popoverRowHtml(facet, val, count, selected.has(val))).join('');
+            return `<div class="popover-group-header">${escapeHtml(dom)}</div>${items}`;
+        }).join('') || `<div class="popover-row"><span class="label" style="color:var(--text-muted)">No subdomains</span></div>`;
+    }
+    const entries = [...facetCounts[facet].entries()].sort((a, b) => b[1] - a[1]);
+    if (entries.length === 0) {
+        return `<div class="popover-row"><span class="label" style="color:var(--text-muted)">No values</span></div>`;
+    }
+    return entries.map(([val, count]) => popoverRowHtml(facet, val, count, selected.has(val))).join('');
+}
+
+function popoverRowHtml(facet, value, count, checked) {
+    const safeVal = escapeHtml(value);
+    return `<label class="popover-row" onclick="event.stopPropagation()">
+        <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleFilterValue('${facet}', this.dataset.value)" data-value="${safeVal}">
+        <span class="label">${safeVal}</span>
+        <span class="count">${count}</span>
+    </label>`;
+}
+
+function toggleFilterValue(facet, value) {
+    if (state[facet].has(value)) state[facet].delete(value);
+    else state[facet].add(value);
+
+    if (facet === 'domain') {
+        if (state.domain.size > 0) {
+            const reachable = new Set();
+            for (const r of allRepos) {
+                if (state.domain.has(r.domain)) reachable.add(r.subdomain);
+            }
+            for (const s of [...state.subdomain]) {
+                if (!reachable.has(s)) state.subdomain.delete(s);
+            }
+        }
+        const open = document.querySelector('.facet-popover');
+        if (open && open.dataset.facet === 'subdomain') {
+            open.innerHTML = renderPopoverBody('subdomain');
+        }
+    }
+
+    updateFacetButtonBadges();
+    renderActiveChips();
+    applyFilters();
+}
+
+function toggleHideResourceLists() {
+    state.hideResourceLists = document.getElementById('hideResourceListsInput').checked;
+    document.getElementById('resourceListToggle').classList.toggle('checked', state.hideResourceLists);
+    renderActiveChips();
+    applyFilters();
+}
+
+function updateFacetButtonBadges() {
+    for (const facet of FACET_ORDER) {
+        const button = document.querySelector(`.facet-button[data-facet="${facet}"]`);
+        if (!button) continue;
+        const count = state[facet].size;
+        button.classList.toggle('has-selection', count > 0);
+        const badge = button.querySelector('.badge');
+        if (count > 0) {
+            badge.textContent = count;
+            badge.style.display = 'inline-block';
+        } else {
+            badge.style.display = 'none';
+        }
+    }
+}
+
+function dismissChip(btn) {
+    const facet = btn.dataset.facet;
+    const value = btn.dataset.value;
+    if (!facet || value === undefined) return;
+    toggleFilterValue(facet, value);
+}
+
+function renderActiveChips() {
+    const row = document.getElementById('activeChipsRow');
+    const chips = [];
+    for (const facet of FACET_ORDER) {
+        for (const value of state[facet]) {
+            chips.push(`<span class="active-chip">
+                <span class="facet-name">${FACET_LABELS[facet]}</span>
+                <span>${escapeHtml(value)}</span>
+                <button data-facet="${facet}" data-value="${escapeHtml(value)}" onclick="dismissChip(this)">×</button>
+            </span>`);
+        }
+    }
+    if (state.hideResourceLists) {
+        chips.push(`<span class="active-chip">
+            <span>Hide resource lists</span>
+            <button onclick="document.getElementById('hideResourceListsInput').checked=false; toggleHideResourceLists()">×</button>
+        </span>`);
+    }
+    const hasAny = chips.length > 0;
+    row.innerHTML = chips.join('') + (hasAny ? `<button class="clear-all-link" onclick="clearFilters()">Clear all</button>` : '');
+    updateFacetButtonBadges();
+}
+
+function applyFilters() {
+    const query = document.getElementById('searchInput').value.toLowerCase().trim();
+    const sortVal = document.getElementById('sortSelect').value;
+    const minStars = parseInt(document.getElementById('minStars').value) || 0;
+    const maxStarsVal = document.getElementById('maxStars').value;
+    const maxStars = maxStarsVal ? parseInt(maxStarsVal) : Infinity;
+
+    function matchSingle(facet, value) {
+        const sel = state[facet];
+        if (sel.size === 0) return true;
+        return sel.has(value);
+    }
+    function matchMulti(facet, values) {
+        const sel = state[facet];
+        if (sel.size === 0) return true;
+        return values.some(v => sel.has(v));
+    }
+
+    let filtered = allRepos.filter(r => {
+        if (!matchSingle('domain', r.domain)) return false;
+        if (!matchSingle('subdomain', r.subdomain)) return false;
+        if (!matchSingle('repo_type', r.repo_type)) return false;
+        if (!matchSingle('language', r.language)) return false;
+        if (!matchMulti('platforms', r.platforms)) return false;
+        if (!matchMulti('targets', r.targets)) return false;
+        if (state.hideResourceLists && r.is_resource_list) return false;
+
+        const stars = r.stars_num;
+        if (stars !== null) {
+            if (stars < minStars || stars > maxStars) return false;
+        } else if (minStars > 0) {
+            return false;
+        }
+
+        if (query) {
+            const haystack = `${r.repo_name} ${r.repo_author} ${r.description} ${r.domain} ${r.subdomain} ${r.repo_type} ${r.language}`.toLowerCase();
+            const terms = query.split(/\s+/);
+            for (const t of terms) {
+                if (!haystack.includes(t)) return false;
+            }
+        }
+
+        return true;
+    });
+
+    filtered.sort((a, b) => {
+        const sa = a.stars_num ?? -1;
+        const sb = b.stars_num ?? -1;
+        switch (sortVal) {
+            case 'stars-desc': return sb - sa;
+            case 'stars-asc': return sa - sb;
+            case 'name-asc': return a.repo_name.localeCompare(b.repo_name);
+            case 'name-desc': return b.repo_name.localeCompare(a.repo_name);
+            default: return 0;
+        }
+    });
+
+    renderGrid(filtered);
+}
+
+function renderGrid(repos) {
+    const grid = document.getElementById('grid');
+    const info = document.getElementById('resultsInfo');
+
+    info.innerHTML = `Showing <span>${repos.length}</span> of ${allRepos.length} repositories`;
+
+    if (repos.length === 0) {
+        grid.innerHTML = `
+            <div class="empty-state">
+                <div class="icon">/dev/null</div>
+                <p>No repositories match your filters</p>
+                <button class="clear-btn" onclick="clearFilters()">Clear all filters</button>
+            </div>`;
+        return;
+    }
+
+    const staggerLimit = 40;
+    grid.innerHTML = repos.map((r, i) => {
+        const delay = i < staggerLimit ? `animation-delay: ${i * 25}ms` : '';
+        const starsHtml = r.stars_num !== null
+            ? `<div class="card-stars"><svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 6.91-1.01z"/></svg>${formatStars(r.stars_num)}</div>`
+            : '';
+        const tags = [
+            `<span class="card-tag domain">${escapeHtml(r.domain)}</span>`,
+            `<span class="card-tag">${escapeHtml(r.repo_type)}</span>`,
+        ];
+        if (r.language) tags.push(`<span class="card-tag">${escapeHtml(r.language)}</span>`);
+        return `
+        <a class="card" href="${escapeHtml(r.repo_url)}" target="_blank" rel="noopener" style="${delay}">
+            <div class="card-top">
+                <div class="card-identity">
+                    <div class="card-author">${escapeHtml(r.repo_author)}</div>
+                    <div class="card-name">${escapeHtml(r.repo_name)}</div>
+                </div>
+                ${starsHtml}
+            </div>
+            <div class="card-desc">${escapeHtml(r.description)}</div>
+            <div class="card-footer">
+                <div class="card-tags">${tags.join('')}</div>
+                <div class="card-link">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    GitHub
+                </div>
+            </div>
+        </a>`;
+    }).join('');
+}
+
+function clearFilters() {
+    document.getElementById('searchInput').value = '';
+    document.getElementById('minStars').value = '';
+    document.getElementById('maxStars').value = '';
+    for (const facet of FACET_ORDER) state[facet].clear();
+    state.hideResourceLists = false;
+    const hideInput = document.getElementById('hideResourceListsInput');
+    if (hideInput) hideInput.checked = false;
+    document.getElementById('resourceListToggle')?.classList.remove('checked');
+    closePopovers();
+    renderActiveChips();
+    applyFilters();
+}
+
+function loadCSV() {
+    Papa.parse('data/github-repos.csv', {
+        download: true,
+        header: true,
+        skipEmptyLines: true,
+        complete(results) {
+            allRepos = results.data.map(row => {
+                const stars = row.stars ? parseInt(row.stars, 10) : null;
+                const splitMulti = (s) => (s || '').split(';').map(v => v.trim()).filter(Boolean);
+                return {
+                    repo_author: (row.repo_author || '').trim(),
+                    repo_name: (row.repo_name || '').trim(),
+                    repo_url: (row.repo_url || '').trim(),
+                    stars_num: isNaN(stars) ? null : stars,
+                    postid: (row.postid || '').trim(),
+                    description: (row.description || '').trim(),
+                    domain: (row.domain || 'Other').trim(),
+                    subdomain: (row.subdomain || 'Other').trim(),
+                    repo_type: (row.repo_type || 'Library').trim(),
+                    language: (row.language || '').trim(),
+                    platforms: splitMulti(row.platforms),
+                    targets: splitMulti(row.targets),
+                    is_resource_list: (row.is_resource_list || '').trim() === 'true',
+                };
+            }).filter(r => r.repo_name);
+
+            // Build facet counts
+            facetCounts = { domain: new Map(), subdomain: new Map(), repo_type: new Map(), language: new Map(), platforms: new Map(), targets: new Map() };
+            const bump = (m, v) => { if (v) m.set(v, (m.get(v) || 0) + 1); };
+            for (const r of allRepos) {
+                bump(facetCounts.domain, r.domain);
+                bump(facetCounts.subdomain, r.subdomain);
+                bump(facetCounts.repo_type, r.repo_type);
+                bump(facetCounts.language, r.language);
+                for (const p of r.platforms) bump(facetCounts.platforms, p);
+                for (const t of r.targets) bump(facetCounts.targets, t);
+            }
+
+            // Stats bar
+            document.getElementById('totalRepos').textContent = allRepos.length;
+            document.getElementById('totalDomains').textContent = facetCounts.domain.size;
+            document.getElementById('totalLanguages').textContent = facetCounts.language.size;
+            const totalStars = allRepos.reduce((sum, r) => sum + (r.stars_num || 0), 0);
+            document.getElementById('totalStars').textContent = formatTotalStars(totalStars);
+
+            buildFilterBar();
+            applyFilters();
+        },
+        error(err) {
+            document.getElementById('grid').innerHTML = `<div class="empty-state"><div class="icon">/dev/null</div><p>Failed to load data: ${escapeHtml(err.message || String(err))}</p></div>`;
+        },
+    });
+}
+
+let searchTimeout;
+document.getElementById('searchInput').addEventListener('input', () => {
+    clearTimeout(searchTimeout);
+    searchTimeout = setTimeout(applyFilters, 150);
+});
+
+document.getElementById('sortSelect').addEventListener('change', applyFilters);
+document.getElementById('minStars').addEventListener('input', () => {
+    clearTimeout(searchTimeout);
+    searchTimeout = setTimeout(applyFilters, 300);
+});
+document.getElementById('maxStars').addEventListener('input', () => {
+    clearTimeout(searchTimeout);
+    searchTimeout = setTimeout(applyFilters, 300);
+});
+
+document.addEventListener('click', (e) => {
+    if (e.target.closest('.facet-popover') || e.target.closest('.facet-button')) return;
+    closePopovers();
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closePopovers();
+});
+
+loadCSV();
+</script>
+</body>
+</html>
