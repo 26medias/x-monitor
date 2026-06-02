@@ -37,8 +37,11 @@ Create `src/tests/awesome-data.test.ts`:
 ```ts
 // src/tests/awesome-data.test.ts
 import { describe, it, expect } from "vitest"
-import { parseStars, toAwesomeRepo, buildDataset, MIN_STARS } from "../awesome/data.ts"
-import type { RepoRecord } from "../csv.ts"
+import { writeFile, mkdir, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { parseStars, toAwesomeRepo, buildDataset, loadRepoRecords, MIN_STARS } from "../awesome/data.ts"
+import { CSV_HEADER, recordToCsvLine, type RepoRecord } from "../csv.ts"
 
 const rec = (over: Partial<RepoRecord> = {}): RepoRecord => ({
     repo_author: "acme",
@@ -91,6 +94,31 @@ describe("buildDataset", () => {
         expect(MIN_STARS).toBe(10)
         expect(ds.tools.map(r => r.name)).toEqual(["keep"])
         expect(ds.resourceLists.map(r => r.name)).toEqual(["list"])
+    })
+})
+
+describe("loadRepoRecords", () => {
+    it("parses a CSV file into records and skips header", async () => {
+        const dir = await mkdir(join(tmpdir(), `awesome-load-${process.pid}-${MIN_STARS}`), { recursive: true })
+        const path = join(dir!, "repos.csv")
+        const rows = [
+            CSV_HEADER,
+            recordToCsvLine(rec({ repo_name: "alpha", description: "has, comma" })),
+            recordToCsvLine(rec({ repo_name: "beta" })),
+        ]
+        await writeFile(path, rows.join("\n"), "utf8")
+        const records = await loadRepoRecords(path)
+        expect(records.map(r => r.repo_name)).toEqual(["alpha", "beta"])
+        expect(records[0].description).toBe("has, comma")
+        await rm(dir!, { recursive: true, force: true })
+    })
+
+    it("skips malformed rows with too few columns", async () => {
+        const dir = await mkdir(join(tmpdir(), `awesome-load-short-${process.pid}`), { recursive: true })
+        const path = join(dir!, "repos.csv")
+        await writeFile(path, [CSV_HEADER, "only,three,columns"].join("\n"), "utf8")
+        expect(await loadRepoRecords(path)).toEqual([])
+        await rm(dir!, { recursive: true, force: true })
     })
 })
 ```
@@ -179,7 +207,7 @@ export function buildDataset(records: RepoRecord[]): Dataset {
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `npm test -- awesome-data`
-Expected: PASS (3 describe blocks green).
+Expected: PASS (4 describe blocks green).
 
 - [ ] **Step 5: Commit**
 
@@ -476,7 +504,7 @@ Create `src/tests/awesome-render.test.ts`:
 // src/tests/awesome-render.test.ts
 import { describe, it, expect } from "vitest"
 import { fileSlug, headingAnchor, escapeText, formatStars } from "../awesome/render.ts"
-import { DOMAINS, REPO_TYPES } from "../schema.ts"
+import { DOMAINS, REPO_TYPES, SUBDOMAINS_BY_DOMAIN } from "../schema.ts"
 
 describe("fileSlug", () => {
     it("lowercases, hyphenates spaces and slashes, strips other punctuation", () => {
@@ -504,6 +532,12 @@ describe("headingAnchor (GitHub GFM slugger)", () => {
         expect(headingAnchor("C++", seen)).toBe("c")
         expect(headingAnchor("C", seen)).toBe("c-1")
         expect(headingAnchor("C#", seen)).toBe("c-2")
+    })
+    it("yields unique anchors for every subdomain within each domain (no README deep-link collisions)", () => {
+        for (const domain of DOMAINS) {
+            const anchors = SUBDOMAINS_BY_DOMAIN[domain].map(s => headingAnchor(s))
+            expect(new Set(anchors).size, `collision in ${domain}`).toBe(anchors.length)
+        }
     })
 })
 
@@ -754,8 +788,9 @@ describe("buildAllPages", () => {
         expect(readme).toContain("domains/code.md#generation")
     })
 
-    it("the Other domain page is flat (no ## heading)", () => {
-        expect(files.get("domains/other.md")!).not.toContain("## ")
+    it("the Other domain page is flat (no line is a ## heading)", () => {
+        const lines = files.get("domains/other.md")!.split("\n")
+        expect(lines.some(l => l.startsWith("## "))).toBe(false)
     })
 
     it("resource lists never appear in tool pages", () => {
@@ -1033,3 +1068,10 @@ git commit -m "chore(awesome): add build:awesome npm script"
 - **MAJOR-7:** no hardcoded counts in output or assertions — tests check relationships/ordering only.
 - **MAJOR-8:** total order stars→name→url, tested incl. non-mutation.
 - **NIT-14:** no timestamp; T7 step 5 verifies byte-stability.
+
+## Plan-review follow-ups (folded in)
+
+- **MAJOR-1:** `loadRepoRecords` now has an I/O test (parses a temp CSV, skips header, preserves quoted commas) plus a short-row-drop test (T1).
+- **MAJOR-2:** the Other-domain flat assertion checks no line *starts with* `## ` rather than a fragile substring (T6).
+- **MINOR-3:** a uniqueness guard asserts `headingAnchor` produces collision-free anchors for every subdomain within each domain (T4).
+- **MINOR-4:** `--out` and the CSV path resolve from `process.cwd()`; the generator is intended to be run via `npm run build:awesome` from the x-monitor repo root (documented assumption).
