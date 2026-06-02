@@ -57,3 +57,79 @@ describe("repoList", () => {
             .toBe("<details>\n<summary>Show 2</summary>\n\n- a\n- b\n\n</details>")
     })
 })
+
+import { domainPage, typePage, sectionedPage, topStarredPage, type DomainPageVM } from "../awesome/templates.ts"
+import { headingAnchor } from "../awesome/render.ts"
+
+const domainVM: DomainPageVM = {
+    name: "Code", emoji: "💻", blurb: "Ship faster with coding agents.", total: 3, flat: false,
+    backTo: "../README.md",
+    flatEntries: [],
+    subgroups: [
+        { heading: "Generation", oneLiner: "Turn prompts into working code.", entries: ["- a", "- b"], collapse: false },
+        { heading: "RL/RLHF", oneLiner: "Teach models to code from feedback.",
+          entries: Array.from({ length: 12 }, (_, i) => `- repo-${i}`), collapse: true },
+    ],
+}
+
+describe("domainPage", () => {
+    const out = domainPage(domainVM)
+    it("starts with banner and an emoji domain heading", () => {
+        expect(out.startsWith("<!-- generated")).toBe(true)
+        expect(out).toContain("# 💻 Code (3)")
+    })
+    it("includes the domain blurb and back link", () => {
+        expect(out).toContain("Ship faster with coding agents.")
+        expect(out).toContain("[↑ Back to index](../README.md)")
+    })
+    it("renders subdomain headings PLAIN (no emoji) so anchors stay stable", () => {
+        const lines = out.split("\n")
+        expect(lines).toContain("## Generation")
+        expect(lines).toContain("## RL/RLHF")
+        // the README would deep-link to exactly these anchors:
+        expect(headingAnchor("RL/RLHF")).toBe("rlrlhf")
+    })
+    it("shows the subdomain one-liner", () => {
+        expect(out).toContain("Turn prompts into working code.")
+    })
+    it("collapses the long subdomain list but leaves the short one inline", () => {
+        expect(out).toContain("<summary>Show 12 repos</summary>")   // collapsed section
+        expect(out).toContain("- a\n- b")                            // inline section
+    })
+})
+
+describe("typePage", () => {
+    it("renders emoji type heading, blurb, and entries", () => {
+        const out = typePage({ name: "Library", emoji: "📦", blurb: "Drop-in building blocks.", count: 2,
+            entries: ["- x", "- y"], backTo: "../README.md" })
+        expect(out).toContain("# 📦 Library (2)")
+        expect(out).toContain("Drop-in building blocks.")
+        expect(out).toContain("- x\n- y")
+    })
+})
+
+describe("sectionedPage", () => {
+    it("emits an in-page TOC whose anchors match the headings in document order", () => {
+        const out = sectionedPage({
+            title: "By Language", intro: "Grouped by language.", backTo: "README.md",
+            sections: [
+                { heading: "C++", anchor: "c", entries: ["- p"], collapse: false },
+                { heading: "C", anchor: "c-1", entries: ["- q"], collapse: false },
+            ],
+        })
+        expect(out).toContain("- [C++](#c) — 1")
+        expect(out).toContain("- [C](#c-1) — 1")
+        expect(out).toContain("## C++")
+        expect(out).toContain("## C")
+    })
+})
+
+describe("topStarredPage", () => {
+    it("renders intro + a flat entry list", () => {
+        const out = topStarredPage({ title: "Top 2 Most Starred", intro: "The heavy hitters.",
+            entries: ["- one", "- two"], backTo: "README.md" })
+        expect(out).toContain("# Top 2 Most Starred")
+        expect(out).toContain("The heavy hitters.")
+        expect(out).toContain("- one\n- two")
+    })
+})
