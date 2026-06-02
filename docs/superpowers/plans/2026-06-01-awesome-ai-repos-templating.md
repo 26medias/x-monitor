@@ -92,6 +92,9 @@ import { DOMAINS, REPO_TYPES, SUBDOMAINS_BY_DOMAIN, type Domain } from "../schem
 import { SITE, DOMAIN_COPY, SUBDOMAIN_COPY, TYPE_COPY, PAGE_COPY } from "../awesome/content.ts"
 
 const nonEmpty = (s: string) => typeof s === "string" && s.trim().length > 0
+// An emoji field must be present AND not contain word-like text — catches a blurb
+// accidentally pasted into the emoji slot (emoji have no runs of 2+ letters).
+const isEmoji = (s: string) => nonEmpty(s) && !/\p{L}{2,}/u.test(s)
 
 describe("content completeness (bijection with schema)", () => {
     it("SITE has all sell copy", () => {
@@ -103,7 +106,7 @@ describe("content completeness (bijection with schema)", () => {
     it("DOMAIN_COPY covers exactly the schema domains, with emoji + blurb", () => {
         expect(Object.keys(DOMAIN_COPY).sort()).toEqual([...DOMAINS].sort())
         for (const d of DOMAINS) {
-            expect(nonEmpty(DOMAIN_COPY[d].emoji), `${d}.emoji`).toBe(true)
+            expect(isEmoji(DOMAIN_COPY[d].emoji), `${d}.emoji`).toBe(true)
             expect(nonEmpty(DOMAIN_COPY[d].blurb), `${d}.blurb`).toBe(true)
         }
     })
@@ -123,7 +126,7 @@ describe("content completeness (bijection with schema)", () => {
     it("TYPE_COPY covers exactly the schema types, with emoji + blurb", () => {
         expect(Object.keys(TYPE_COPY).sort()).toEqual([...REPO_TYPES].sort())
         for (const t of REPO_TYPES) {
-            expect(nonEmpty(TYPE_COPY[t].emoji), `${t}.emoji`).toBe(true)
+            expect(isEmoji(TYPE_COPY[t].emoji), `${t}.emoji`).toBe(true)
             expect(nonEmpty(TYPE_COPY[t].blurb), `${t}.blurb`).toBe(true)
         }
     })
@@ -184,7 +187,9 @@ export const PAGE_COPY: Record<"byLanguage" | "byTarget" | "topStarred" | "resou
 - [ ] **Step 4: Run test to verify it still fails (red, as intended)**
 
 Run: `npm test -- awesome-content`
-Expected: FAIL — keys are complete (so the `.toEqual` key checks pass) but `nonEmpty` checks fail because values are `""`. This confirms the contract compiles and the completeness guard works. **The copy-authoring workflow phase fills the values and turns this green** — do not fake values to pass it here.
+Expected: FAIL — keys are complete (so the `.toEqual` key checks pass) but `isEmoji`/`nonEmpty` checks fail because values are `""`. This confirms the contract compiles and the completeness guard works. **The copy-authoring workflow phase fills the values and turns this green** — do not fake values to pass it here.
+
+> **EXECUTOR INSTRUCTION (Tasks 2–6):** `awesome-content.test.ts` is RED ON PURPOSE from here until the copy-authoring phase populates `content.ts`. Verify each of Tasks 3–6 with its **task-scoped** spec only (`npm test -- awesome-templates`, `npm test -- awesome-build`). Do **not** run the full `npm test` as a task gate before Task 7, and do **not** invent emoji/blurb/intro values to silence the red test. Task 7 is the first and only full-suite gate, and it runs only after copy is filled.
 
 - [ ] **Step 5: Commit**
 
@@ -632,6 +637,8 @@ export function readmePage(vm: ReadmePageVM): string {
         [
             "- [By Language](by-language.md)",
             "- [By Target Tool](by-target.md)",
+            // "Top 200" assumes ≥ TOP_N (200) tools; the dataset has ~3,200, so this is safe.
+            // If tools ever drop below 200, the top-starred page H1 ("Top N") would differ from this label.
             "- [Top 200 Most Starred](top-starred.md)",
             "- [Resource Lists](resource-lists.md)",
         ].join("\n"),
@@ -1002,6 +1009,14 @@ Expected: clean (the generated output lives in the separate `awesome-ai-repos` r
 - **Determinism:** no timestamps; totals/counts computed; byte-stability verified (T7 S4).
 - **Tests don't depend on authored prose:** T6 passes an explicit `content` stub; only T7 uses the real (populated) `content.ts`.
 - **Type consistency:** `buildAllPages(ds, content?)`, VM interface names (`DomainPageVM`, `SubdomainVM`, `SectionVM`, `SectionedPageVM`, `TopStarredPageVM`, `ReadmePageVM`, `TocItem`, `SubdomainTocGroup`, `BadgeSpec`) used identically across templates.ts, build.ts, and tests.
+
+## Plan-review follow-ups (folded in)
+
+- **M1 (executor instruction):** added an explicit "RED ON PURPOSE / run scoped specs / Task 7 is the only full-suite gate" instruction after Task 2 Step 4. The build workflow is ordered to fill `content.ts` (copy phase) before the templates/build tasks run, so the red window is contained.
+- **Open-Q2 (emoji shape):** Task 2 completeness test now uses `isEmoji()` (rejects word-like text in an emoji slot), not just `nonEmpty`.
+- **M2 (Top 200 label):** accepted as latent (dataset ≫ 200 tools) with an inline comment in `readmePage`.
+- **N1 (subdomain-anchor uniqueness):** already covered by the existing `awesome-render.test.ts` guard ("yields unique anchors for every subdomain within each domain") from iteration 1 — no change needed.
+- **M3 (silent short-row drop in `loadRepoRecords`):** out of scope for this plan; noted for a follow-up `console.warn` now that counts are user-facing.
 
 ## Copy-authoring (workflow phase, between Task 2 and Task 6)
 
