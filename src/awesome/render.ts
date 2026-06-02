@@ -35,3 +35,27 @@ export function escapeText(s: string): string {
 export function formatStars(n: number): string {
     return n.toLocaleString("en-US")
 }
+
+export function entryLine(repo: AwesomeRepo, tag: string): string {
+    const meta = [`⭐ ${formatStars(repo.stars)}`]
+    if (repo.language) meta.push(`\`${repo.language}\``)
+    if (tag) meta.push(escapeText(tag))
+    const name = escapeText(`${repo.author}/${repo.name}`)
+    const desc = escapeText(repo.description)
+    const tail = desc ? ` — ${desc}` : ""
+    return `- [${name}](${repo.url}) — ${meta.join(" · ")}${tail}`
+}
+
+export function listSection(title: string, repos: AwesomeRepo[], tagFn: (r: AwesomeRepo) => string): string {
+    const lines = repos.map(r => entryLine(r, tagFn(r)))
+    return `## ${title}\n\n${lines.join("\n")}\n`
+}
+
+export function page(opts: { title: string; intro?: string; body: string; backTo: string }): string {
+    const lines = [BANNER, "", `# ${opts.title}`, ""]
+    if (opts.intro) lines.push(opts.intro, "")
+    lines.push(`[↑ Back to index](${opts.backTo})`, "", opts.body)
+    let out = lines.join("\n")
+    if (!out.endsWith("\n")) out += "\n"
+    return out
+}
