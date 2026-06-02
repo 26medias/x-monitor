@@ -117,8 +117,8 @@ describe("sectionedPage", () => {
                 { heading: "C", anchor: "c-1", entries: ["- q"], collapse: false },
             ],
         })
-        expect(out).toContain("- [C++](#c) — 1")
-        expect(out).toContain("- [C](#c-1) — 1")
+        expect(out).toContain("- [C++](#c) <kbd>1</kbd>")
+        expect(out).toContain("- [C](#c-1) <kbd>1</kbd>")
         expect(out).toContain("## C++")
         expect(out).toContain("## C")
     })
@@ -166,9 +166,9 @@ describe("readmePage", () => {
         expect(out).toContain("| Repos | 3,475 |")
     })
     it("renders the three TOCs: domains and types with emoji, subdomains deep-linked", () => {
-        expect(out).toContain("- 💻 [Code](domains/code.md) — 664")
-        expect(out).toContain("- 📦 [Library](types/library.md) — 433")
-        expect(out).toContain("  - [Generation](domains/code.md#generation) — 59")
+        expect(out).toContain("- 💻 [Code](domains/code.md) <kbd>664</kbd>")
+        expect(out).toContain("- 📦 [Library](types/library.md) <kbd>433</kbd>")
+        expect(out).toContain("  - [Generation](domains/code.md#generation) <kbd>59</kbd>")
         expect(out).toContain("- **Other** → [124](domains/other.md)")
     })
     it("includes the More-ways links and the footer", () => {

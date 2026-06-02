@@ -415,8 +415,8 @@ describe("sectionedPage", () => {
                 { heading: "C", anchor: "c-1", entries: ["- q"], collapse: false },
             ],
         })
-        expect(out).toContain("- [C++](#c) — 1")
-        expect(out).toContain("- [C](#c-1) — 1")
+        expect(out).toContain("- [C++](#c) <kbd>1</kbd>")
+        expect(out).toContain("- [C](#c-1) <kbd>1</kbd>")
         expect(out).toContain("## C++")
         expect(out).toContain("## C")
     })
@@ -494,7 +494,7 @@ export function typePage(vm: TypePageVM): string {
 }
 
 export function sectionedPage(vm: SectionedPageVM): string {
-    const toc = vm.sections.map(s => `- [${s.heading}](#${s.anchor}) — ${s.entries.length}`).join("\n")
+    const toc = vm.sections.map(s => `- [${s.heading}](#${s.anchor}) <kbd>${s.entries.length}</kbd>`).join("\n")
     const sections = vm.sections.map(s =>
         `## ${s.heading}\n\n${repoList(s.entries, s.collapse, COLLAPSE_SUMMARY(s.entries.length))}`)
     return joinBlocks([banner(), `# ${vm.title}`, vm.intro, backLink(vm.backTo), toc, ...sections])
@@ -562,9 +562,9 @@ describe("readmePage", () => {
         expect(out).toContain("| Repos | 3,475 |")
     })
     it("renders the three TOCs: domains and types with emoji, subdomains deep-linked", () => {
-        expect(out).toContain("- 💻 [Code](domains/code.md) — 664")
-        expect(out).toContain("- 📦 [Library](types/library.md) — 433")
-        expect(out).toContain("  - [Generation](domains/code.md#generation) — 59")
+        expect(out).toContain("- 💻 [Code](domains/code.md) <kbd>664</kbd>")
+        expect(out).toContain("- 📦 [Library](types/library.md) <kbd>433</kbd>")
+        expect(out).toContain("  - [Generation](domains/code.md#generation) <kbd>59</kbd>")
         expect(out).toContain("- **Other** → [124](domains/other.md)")
     })
     it("includes the More-ways links and the footer", () => {
@@ -607,7 +607,7 @@ export interface ReadmePageVM {
 
 function tocItem(i: TocItem): string {
     const icon = i.emoji ? `${i.emoji} ` : ""
-    return `- ${icon}[${i.label}](${i.link}) — ${i.count}`
+    return `- ${icon}[${i.label}](${i.link}) <kbd>${i.count}</kbd>`
 }
 
 function subdomainToc(groups: SubdomainTocGroup[]): string {

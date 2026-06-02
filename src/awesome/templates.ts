@@ -95,7 +95,7 @@ export function typePage(vm: TypePageVM): string {
 }
 
 export function sectionedPage(vm: SectionedPageVM): string {
-    const toc = vm.sections.map(s => `- [${s.heading}](#${s.anchor}) — ${s.entries.length}`).join("\n")
+    const toc = vm.sections.map(s => `- [${s.heading}](#${s.anchor}) <kbd>${s.entries.length}</kbd>`).join("\n")
     const sections = vm.sections.map(s =>
         `## ${s.heading}\n\n${repoList(s.entries, s.collapse, COLLAPSE_SUMMARY(s.entries.length))}`)
     return joinBlocks([banner(), `# ${vm.title}`, vm.intro, backLink(vm.backTo), toc, ...sections])
@@ -127,7 +127,7 @@ export interface ReadmePageVM {
 
 function tocItem(i: TocItem): string {
     const icon = i.emoji ? `${i.emoji} ` : ""
-    return `- ${icon}[${i.label}](${i.link}) — ${i.count}`
+    return `- ${icon}[${i.label}](${i.link}) <kbd>${i.count}</kbd>`
 }
 
 function subdomainToc(groups: SubdomainTocGroup[]): string {
