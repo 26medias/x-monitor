@@ -1,97 +1,149 @@
-# X Scraper
+# 🛰️ AI Repos Observatory
 
-Scrapes posts from X (Twitter), classifies them by subject using Gemini, and saves structured data locally. A companion script discovers GitHub repositories linked in posts and tracks them in a CSV.
+**The best new AI tooling rarely lands on a press release — it drops in a tweet.** This project watches X for the repositories developers are *actually* shipping and sharing, classifies every one with an LLM into a real taxonomy, and turns the firehose into something you can browse.
 
-## Prerequisites
+It powers two living catalogs of **3,400+ AI & agent repositories**:
 
-- Node.js 20+
-- Google Chrome
-- A Gemini API key
+[![Live site](https://img.shields.io/badge/live-gh--ai.leap--forward.ca-ff4088)](https://gh-ai.leap-forward.ca/)
+[![Awesome list](https://img.shields.io/badge/GitHub-awesome--ai--repos-blue)](https://github.com/26medias/awesome-ai-repos)
+[![Built with](https://img.shields.io/badge/TypeScript-Playwright-3178c6)](#tech-stack)
+[![Classified by](https://img.shields.io/badge/Gemini-2.5%20Flash-8e75ff)](#how-it-works)
+
+- 🌐 **Interactive site** — [gh-ai.leap-forward.ca](https://gh-ai.leap-forward.ca/) — filter, search, and explore by domain, type, language, and target tool.
+- 📚 **Awesome list** — [github.com/26medias/awesome-ai-repos](https://github.com/26medias/awesome-ai-repos) — a cross-linked Markdown catalog, auto-generated from the same data.
+
+---
+
+## What it does
+
+Most "awesome AI" lists are hand-curated, go stale in a month, and bury the gems. This is the opposite: a self-updating pipeline that mines the signal straight from where it breaks.
+
+- **Scrapes your X feed** through a real Chrome session (no fragile API keys, no rate-limit roulette), with human-like scrolling and typing so it behaves like a person, not a bot.
+- **Classifies every post** with Gemini to keep only what's actually about AI.
+- **Follows the links**, resolves shortened URLs, hits the GitHub API, and pulls real metadata (stars, language, description).
+- **Categorizes each repo** into a rich taxonomy — **19 domains**, **125 subdomains**, **16 types**, plus platform and target-tool tags — and filters to repos with real traction.
+- **Publishes** the result two ways: a static interactive website and a fully cross-linked GitHub "awesome list" — both regenerated from one CSV, with **zero LLM tokens spent at publish time**.
+
+## How it works
+
+```
+X feed  ──▶  classify (Gemini)  ──▶  follow links  ──▶  resolve → GitHub API
+  │                                                            │
+  │                                                            ▼
+  │                                              classify repo (domain / subdomain /
+  │                                              type / language / platforms / targets)
+  ▼                                                            │
+data/YYYY-MM-DD/*.json  (post scraper)                         ▼
+                                                  data/github-repos.csv  (single source of truth)
+                                                               │
+                                          ┌────────────────────┴────────────────────┐
+                                          ▼                                          ▼
+                              npm run build:awesome                         ./deploy.sh
+                              → ../awesome-ai-repos/*.md                     → static site on GCS
+                                (GitHub awesome list)                        (gh-ai.leap-forward.ca)
+```
+
+Everything downstream of the CSV is a **pure, deterministic transform** — regenerate the catalogs any time without re-classifying anything.
+
+## Requirements
+
+- **Node.js 20+**
+- **Google Chrome** (driven over the DevTools Protocol)
+- A **Gemini API key** (free tier works)
+- *Optional:* a **GitHub token** (raises the API limit from 60 → 5,000 req/hr)
 
 ## Setup
 
 ```bash
 npm install
 cp .env.example .env
-# Fill in GEMINI_API_KEY (required)
-# GITHUB_TOKEN is optional — raises the GitHub API rate limit from 60 to 5000 req/hr
+#   GEMINI_API_KEY  (required)
+#   GITHUB_TOKEN    (optional — higher GitHub rate limit)
 ```
 
-Start Chrome with remote debugging enabled (leave this window open):
+Start Chrome with remote debugging (leave the window open):
 
 ```bash
 ./start-chrome.sh
 ```
 
-Log into X manually in that Chrome window, then run:
+Log into X manually in that Chrome window, then persist the session:
 
 ```bash
 npm run login
 ```
 
-This saves the session so subsequent runs don't need to re-authenticate.
+The session lives in the Chrome profile, so later runs don't re-authenticate.
 
-## Scripts
+## Usage
 
-### `npm run scrape` — Post scraper
+### `npm run discover` — find & classify GitHub repos *(the main event)*
 
-Scrolls your X feed, classifies posts by subject via Gemini, then scrapes matched posts with their comments. Downloads media and saves each post as a JSON file.
+Scrolls the feed, keeps AI-related posts, follows every link in those posts and their top comments, resolves anything that lands on GitHub, classifies it, and appends to `data/github-repos.csv` (deduplicated — re-runs never add the same repo twice).
 
 ```bash
-npm run scrape -- [options]
+npm run discover -- --max-posts 20 --top-comments 5 --like --timer 60 --timer-variation 15
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--subject` | `AI` | Topic to filter posts by |
-| `--max-posts` | `10` | Number of posts to scan from the feed |
-| `--top-comments` | `20` | Max comments to collect per post |
-| `--threshold` | `0.7` | Classification threshold (unused currently) |
+| `--max-posts` | `10` | Posts to scan from the feed |
+| `--top-comments` | `20` | Max comments to scan per post |
+| `--like` | off | Like posts containing a GitHub link |
+| `--timer` | `0` | Re-run interval in minutes (`0` = run once) |
+| `--timer-variation` | `0` | Randomize the interval by ± this many minutes |
 
-**Output:** `data/YYYY-MM-DD/{postId}.json` with media in `data/YYYY-MM-DD/media/`.
+### `npm run build:awesome` — generate the Markdown catalog
 
-### `npm run discover` — GitHub repo discovery
-
-Same scrape-and-classify pipeline, but instead of saving posts it follows every link found in matched posts and their comments. Links that redirect to GitHub repositories are resolved via the GitHub API, categorized by Gemini, and appended to a CSV.
+Reads the CSV and writes a cross-linked "awesome list" (README + per-domain, per-type, by-language, by-target, top-starred, and resource-list pages) — emoji, badges, stat tables, collapsible sections, and a hand-written-quality intro for every category. Pure templates, no LLM calls, **byte-stable** output.
 
 ```bash
-npm run discover -- [options]
+npm run build:awesome            # writes to ../awesome-ai-repos
+npm run build:awesome -- --out /path/to/repo
 ```
 
-All flags from `npm run scrape` apply, plus:
+### `npm run scrape` — archive matched posts
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--like` | off | Like posts that contain a GitHub link (from the post itself or from a comment by the same author) |
-| `--timer` | `0` | Re-run interval in minutes. `0` = run once and exit |
-| `--timer-variation` | `0` | Randomize the interval by +/- this many minutes |
+Same scrape-and-classify front end, but instead of chasing links it saves each matched post (with comments and media) as JSON under `data/YYYY-MM-DD/`.
 
-**Output:** `data/github-repos.csv` with columns:
+```bash
+npm run scrape -- --subject AI --max-posts 10 --top-comments 20
+```
+
+### `npm run reclassify` — re-run classification on the existing CSV
+
+Re-classifies every repo already in the CSV with the current Gemini prompts/taxonomy — useful after you tweak `schema.ts`. No re-scraping.
+
+### Develop
+
+```bash
+npm test           # run the vitest suite
+npm run test:watch # watch mode
+npm run typecheck  # tsc --noEmit
+```
+
+## Output: `data/github-repos.csv`
+
+The single source of truth. 13 columns:
 
 | Column | Description |
 |--------|-------------|
 | `repo_author` | GitHub username / org |
 | `repo_name` | Repository name |
 | `repo_url` | Full GitHub URL |
-| `stars` | Star count at time of discovery |
-| `postid` | ID of the X post where the link was found |
+| `stars` | Star count at discovery time |
+| `postid` | ID of the X post the link came from |
 | `description` | Gemini-generated summary of what the repo does |
-| `category` | One of: Video, Image, Audio, Text, Code, Browser, Agent, Data, Training, Model, Infrastructure, Multimodal, Other |
+| `domain` | Top-level category (one of 19 — e.g. `Code`, `Video`, `Security`) |
+| `subdomain` | Focused sub-category (one of 125 — e.g. `CLI Coding Agent`, `RAG`) |
+| `repo_type` | Shape of the project (one of 16 — e.g. `Agent Framework`, `MCP Server`) |
+| `language` | Primary language |
+| `platforms` | `;`-separated platforms (e.g. `Web;CLI`) |
+| `targets` | `;`-separated target tools (e.g. `Claude Code;Cursor`) |
+| `is_resource_list` | `true` if the repo is itself an awesome-list/meta-resource |
 
-Repos are deduplicated — running the script again won't add duplicates.
-
-**Examples:**
-
-```bash
-# First-time setup (required before any npm run command)
-npm install
-
-# One-off discovery
-npm run discover -- --max-posts 20 --top-comments 5 --like
-
-# Continuous monitoring: check every ~10min (5-15min randomized)
-npm run discover -- --max-posts 20 --top-comments 5 --like --timer 10 --timer-variation 5
-```
+The full taxonomy (every domain, its subdomains, the type/platform/target enums) lives in [`src/schema.ts`](src/schema.ts) — the single source used by both the Gemini prompts and the TypeScript types.
 
 ## Environment variables
 
@@ -99,24 +151,57 @@ npm run discover -- --max-posts 20 --top-comments 5 --like --timer 10 --timer-va
 |----------|----------|-------------|
 | `GEMINI_API_KEY` | yes | Google Gemini API key |
 | `CDP_URL` | no | Chrome DevTools Protocol URL (default `http://localhost:9222`) |
-| `GITHUB_TOKEN` | no | GitHub personal access token for higher API rate limits |
+| `GITHUB_TOKEN` | no | GitHub token — raises the API rate limit from 60 to 5,000 req/hr |
+| `X_USERNAME` / `X_PASSWORD` | no | Used only by `npm run login` |
 
 ## Project structure
 
 ```
 src/
-  main.ts            Scraper orchestrator (npm run scrape)
-  discover-repos.ts  Repo discovery orchestrator (npm run discover)
-  scrape-feed.ts     Scrolls X feed, extracts posts
+  main.ts            Post-scraper orchestrator      (npm run scrape)
+  discover-repos.ts  Repo-discovery orchestrator     (npm run discover)
+  reclassify.ts      Re-classify the existing CSV    (npm run reclassify)
+  scrape-feed.ts     Scrolls the X feed, extracts posts
   scrape-post.ts     Scrapes a single post page + comments
-  dom-extract.ts     Browser-side DOM extraction (runs inside Chrome)
-  classify.ts        Gemini classification client
+  dom-extract.ts     Browser-side DOM extraction (injected into Chrome)
+  classify.ts        Gemini client — post classification (batched)
+  classify-repo.ts   Gemini client — repo classification (taxonomy)
   resolve-links.ts   URL redirect resolution + GitHub API
+  schema.ts          Taxonomy: domains, subdomains, types, platforms, targets
+  csv.ts             CSV read/write + RepoRecord schema
+  storage.ts         JSON file I/O + date helpers
+  media.ts           Media download
   browser.ts         Playwright CDP connection + human-like helpers
   auth.ts            Session validation
   login.ts           Manual login flow
-  storage.ts         JSON file I/O
-  media.ts           Media download
   log.ts             Logging + run summaries
   types.ts           Shared TypeScript interfaces
+  awesome/           Markdown catalog generator       (npm run build:awesome)
+    data.ts            Load CSV, filter, group, sort
+    content.ts         All authored copy (intros, per-category blurbs, emoji)
+    templates.ts       Pure layout functions → Markdown
+    build.ts           Assemble view-models, render, write files
+  tests/             Vitest suites (src/tests/**/*.test.ts)
 ```
+
+## Deploy
+
+`./deploy.sh` uploads the static site to a Google Cloud Storage bucket:
+
+- `index.html` and `data/github-repos.csv` → `public, max-age=1800` (30 min — the data that changes)
+- `og-image.png` → `public, max-age=86400` (24 h)
+
+To refresh the GitHub awesome list, run `npm run build:awesome` and push `../awesome-ai-repos`.
+
+## Tech stack
+<a name="tech-stack"></a>
+
+- **TypeScript** (ESM, run directly with `tsx`)
+- **Playwright** over the Chrome DevTools Protocol — drives a real, logged-in browser
+- **Gemini 2.5 Flash** — post and repo classification
+- **Vitest** — tests
+- **Google Cloud Storage** — static hosting
+
+---
+
+> Built to answer one question fast: *what's actually worth your stars this week?*
