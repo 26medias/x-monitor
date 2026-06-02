@@ -15,7 +15,7 @@ gcloud storage cp data/github-repos.csv "$BUCKET/data/github-repos.csv" \
 
 echo "Uploading og-image.png..."
 gcloud storage cp og-image.png "$BUCKET/og-image.png" \
-    --cache-control="public, max-age=1800" \
+    --cache-control="public, max-age=86400" \
     --content-type="image/png"
 
 echo "Done. https://gh-ai.leap-forward.ca"
