@@ -44,6 +44,9 @@ describe("escapeText", () => {
         expect(escapeText("use `code` and *bold* _x_ [y]"))
             .toBe("use \\`code\\` and \\*bold\\* \\_x\\_ \\[y\\]")
     })
+    it("escapes the pipe character so descriptions are safe in GFM tables", () => {
+        expect(escapeText("a | b")).toBe("a \\| b")
+    })
 })
 
 describe("formatStars", () => {

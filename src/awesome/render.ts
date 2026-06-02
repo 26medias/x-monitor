@@ -29,7 +29,7 @@ export function escapeText(s: string): string {
     return s
         .replace(/\s+/g, " ")
         .trim()
-        .replace(/([\\`*_\[\]])/g, "\\$1")
+        .replace(/([\\`*_\[\]|])/g, "\\$1")
 }
 
 export function formatStars(n: number): string {
