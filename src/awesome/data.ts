@@ -1,6 +1,7 @@
 // src/awesome/data.ts
 import { readFile } from "node:fs/promises"
 import { CSV_COLUMNS, parseCsvLine, type RepoRecord } from "../csv.ts"
+import { DOMAINS, REPO_TYPES, SUBDOMAINS_BY_DOMAIN, type Domain } from "../schema.ts"
 
 export const MIN_STARS = 10
 
@@ -77,4 +78,83 @@ export function compareRepos(a: AwesomeRepo, b: AwesomeRepo): number {
 
 export function sorted(repos: AwesomeRepo[]): AwesomeRepo[] {
     return [...repos].sort(compareRepos)
+}
+export interface NamedGroup { name: string; repos: AwesomeRepo[] }
+export interface SubGroup { subdomain: string; repos: AwesomeRepo[] }
+export interface DomainGroup { domain: string; total: number; subgroups: SubGroup[] }
+
+function schemaIndexOf(list: readonly string[], value: string): number {
+    const i = list.indexOf(value)
+    return i === -1 ? list.length : i
+}
+
+function groupBy(repos: AwesomeRepo[], key: (r: AwesomeRepo) => string): Map<string, AwesomeRepo[]> {
+    const map = new Map<string, AwesomeRepo[]>()
+    for (const r of repos) {
+        const k = key(r)
+        if (!map.has(k)) map.set(k, [])
+        map.get(k)!.push(r)
+    }
+    return map
+}
+
+export function byDomain(tools: AwesomeRepo[]): DomainGroup[] {
+    const out: DomainGroup[] = []
+    for (const domain of DOMAINS) {
+        const inDomain = tools.filter(r => r.domain === domain)
+        if (inDomain.length === 0) continue
+        const order = SUBDOMAINS_BY_DOMAIN[domain as Domain]
+        const subMap = groupBy(inDomain, r => r.subdomain || "Other")
+        const subgroups = [...subMap.entries()]
+            .map(([subdomain, repos]) => ({ subdomain, repos: sorted(repos) }))
+            .sort((a, b) =>
+                schemaIndexOf(order, a.subdomain) - schemaIndexOf(order, b.subdomain)
+                || a.subdomain.localeCompare(b.subdomain, "en-US"))
+        out.push({ domain, total: inDomain.length, subgroups })
+    }
+    return out
+}
+
+export function byType(tools: AwesomeRepo[]): NamedGroup[] {
+    return [...groupBy(tools, r => r.type).entries()]
+        .map(([name, repos]) => ({ name, repos: sorted(repos) }))
+        .sort((a, b) => schemaIndexOf(REPO_TYPES, a.name) - schemaIndexOf(REPO_TYPES, b.name))
+}
+
+export function byLanguage(tools: AwesomeRepo[]): NamedGroup[] {
+    const groups = [...groupBy(tools, r => r.language || "Unknown").entries()]
+        .map(([name, repos]) => ({ name, repos: sorted(repos) }))
+    groups.sort((a, b) => {
+        if (a.name === "Unknown") return 1
+        if (b.name === "Unknown") return -1
+        if (b.repos.length !== a.repos.length) return b.repos.length - a.repos.length
+        return a.name.localeCompare(b.name, "en-US")
+    })
+    return groups
+}
+
+export function byTarget(tools: AwesomeRepo[]): NamedGroup[] {
+    const map = new Map<string, AwesomeRepo[]>()
+    for (const r of tools) {
+        for (const t of r.targets) {
+            if (!map.has(t)) map.set(t, [])
+            map.get(t)!.push(r)
+        }
+    }
+    return [...map.entries()]
+        .map(([name, repos]) => ({ name, repos: sorted(repos) }))
+        .sort((a, b) => b.repos.length - a.repos.length || a.name.localeCompare(b.name, "en-US"))
+}
+
+export function topStarred(tools: AwesomeRepo[], n: number): AwesomeRepo[] {
+    return sorted(tools).slice(0, n)
+}
+
+export function resourceListsByDomain(lists: AwesomeRepo[]): NamedGroup[] {
+    const out: NamedGroup[] = []
+    for (const domain of DOMAINS) {
+        const repos = sorted(lists.filter(r => r.domain === domain))
+        if (repos.length) out.push({ name: domain, repos })
+    }
+    return out
 }
