@@ -28,6 +28,12 @@ type Content = {
 
 const fmt = (n: number) => n.toLocaleString("en-US")
 
+// First sentence of a multi-sentence blurb — a tight inline tagline for the README TOCs.
+function firstSentence(s: string): string {
+    const m = s.match(/^.*?[.!?](\s|$)/)
+    return (m ? m[0] : s).trim()
+}
+
 function domainVM(g: DomainGroup, c: Content) {
     const copy = c.DOMAIN_COPY[g.domain as Domain]
     if (g.domain === "Other") {
@@ -85,10 +91,12 @@ function readmeVM(ds: Dataset, c: Content) {
     const byDomainToc: TocItem[] = domains.map(g => ({
         emoji: c.DOMAIN_COPY[g.domain as Domain].emoji, label: g.domain,
         link: `domains/${fileSlug(g.domain)}.md`, count: g.total,
+        desc: firstSentence(c.DOMAIN_COPY[g.domain as Domain].blurb),
     }))
     const byTypeToc: TocItem[] = types.map(t => ({
         emoji: c.TYPE_COPY[t.name as RepoType].emoji, label: t.name,
         link: `types/${fileSlug(t.name)}.md`, count: t.repos.length,
+        desc: firstSentence(c.TYPE_COPY[t.name as RepoType].blurb),
     }))
     const bySubdomain: SubdomainTocGroup[] = domains.map(g => {
         const file = `domains/${fileSlug(g.domain)}.md`
@@ -97,6 +105,7 @@ function readmeVM(ds: Dataset, c: Content) {
             domain: g.domain,
             subs: g.subgroups.map(s => ({
                 label: s.subdomain, link: `${file}#${headingAnchor(s.subdomain)}`, count: s.repos.length,
+                desc: c.SUBDOMAIN_COPY[g.domain as Domain][s.subdomain] ?? "",
             })),
         }
     })

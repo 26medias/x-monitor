@@ -105,7 +105,7 @@ export function topStarredPage(vm: TopStarredPageVM): string {
     return joinBlocks([banner(), `# ${vm.title}`, vm.intro, backLink(vm.backTo), vm.entries.join("\n")])
 }
 
-export interface TocItem { emoji?: string; label: string; link: string; count: number }
+export interface TocItem { emoji?: string; label: string; link: string; count: number; desc?: string }
 export interface SubdomainTocGroup {
     domain: string
     flatLink?: string          // set for flat domains (e.g. "Other") instead of subs
@@ -127,7 +127,8 @@ export interface ReadmePageVM {
 
 function tocItem(i: TocItem): string {
     const icon = i.emoji ? `${i.emoji} ` : ""
-    return `- ${icon}[${i.label}](${i.link}) <kbd>${i.count}</kbd>`
+    const tail = i.desc ? ` — ${i.desc}` : ""
+    return `- ${icon}[${i.label}](${i.link}) <kbd>${i.count}</kbd>${tail}`
 }
 
 function subdomainToc(groups: SubdomainTocGroup[]): string {

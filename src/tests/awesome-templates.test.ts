@@ -144,10 +144,11 @@ const readmeVM: ReadmePageVM = {
     badges: [{ label: "repos", message: "3475", color: "blue" }],
     statHeader: ["Metric", "Value"],
     statRows: [["Repos", "3,475"], ["Domains", "19"]],
-    byDomain: [{ emoji: "💻", label: "Code", link: "domains/code.md", count: 664 }],
-    byType: [{ emoji: "📦", label: "Library", link: "types/library.md", count: 433 }],
+    byDomain: [{ emoji: "💻", label: "Code", link: "domains/code.md", count: 664, desc: "Where AI ships software." }],
+    byType: [{ emoji: "📦", label: "Library", link: "types/library.md", count: 433, desc: "Drop-in building blocks." }],
     bySubdomain: [
-        { domain: "Code", subs: [{ label: "Generation", link: "domains/code.md#generation", count: 59 }] },
+        { domain: "Code", subs: [{ label: "Generation", link: "domains/code.md#generation", count: 59,
+            desc: "Turn a prompt into working code." }] },
         { domain: "Other", flatLink: "domains/other.md", flatCount: 124 },
     ],
 }
@@ -170,6 +171,11 @@ describe("readmePage", () => {
         expect(out).toContain("- 📦 [Library](types/library.md) <kbd>433</kbd>")
         expect(out).toContain("  - [Generation](domains/code.md#generation) <kbd>59</kbd>")
         expect(out).toContain("- **Other** → [124](domains/other.md)")
+    })
+    it("introduces every link with its description after the count pill", () => {
+        expect(out).toContain("- 💻 [Code](domains/code.md) <kbd>664</kbd> — Where AI ships software.")
+        expect(out).toContain("- 📦 [Library](types/library.md) <kbd>433</kbd> — Drop-in building blocks.")
+        expect(out).toContain("  - [Generation](domains/code.md#generation) <kbd>59</kbd> — Turn a prompt into working code.")
     })
     it("includes the More-ways links and the footer", () => {
         expect(out).toContain("[By Language](by-language.md)")

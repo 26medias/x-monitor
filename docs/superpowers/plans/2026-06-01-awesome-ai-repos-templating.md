@@ -1018,6 +1018,12 @@ Expected: clean (the generated output lives in the separate `awesome-ai-repos` r
 - **N1 (subdomain-anchor uniqueness):** already covered by the existing `awesome-render.test.ts` guard ("yields unique anchors for every subdomain within each domain") from iteration 1 — no change needed.
 - **M3 (silent short-row drop in `loadRepoRecords`):** out of scope for this plan; noted for a follow-up `console.warn` now that counts are user-facing.
 
+## Post-implementation refinements (user feedback)
+
+Applied after the build verified green; code in `templates.ts`/`build.ts` is the source of truth.
+- **Count pills:** TOC counts render as `<kbd>${count}</kbd>` (GitHub key-cap pill) instead of `— ${count}`, in `tocItem()` and the `sectionedPage` in-page TOC.
+- **Introduce every link:** `TocItem` gained an optional `desc`; `tocItem()` appends ` — ${desc}`. `readmeVM` populates it for all three README TOCs — domains and types use `firstSentence(blurb)` (a tight inline tagline), subdomains use the full `SUBDOMAIN_COPY` one-liner. No new copy authored; reuses `content.ts`. Tests in `awesome-templates.test.ts` and `awesome-build.test.ts` cover it.
+
 ## Copy-authoring (workflow phase, between Task 2 and Task 6)
 
 Not a code task. The workflow fans out copy authoring with these rules:

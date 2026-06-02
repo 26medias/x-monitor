@@ -57,6 +57,13 @@ describe("buildAllPages", () => {
         expect(r).toContain("domains/code.md#generation")
     })
 
+    it("introduces domains, types, and subdomains with their copy in the README TOCs", () => {
+        const r = files.get("README.md")!
+        expect(r).toContain("blurb-Code")        // domain tagline (first sentence of blurb)
+        expect(r).toContain("blurb-Library")     // type tagline
+        expect(r).toContain("one-Generation")    // subdomain one-liner
+    })
+
     it("domain page has emoji H1 but plain subdomain headings", () => {
         const code = files.get("domains/code.md")!
         expect(code).toContain("# ✨ Code")
