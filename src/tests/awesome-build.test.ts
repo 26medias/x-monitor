@@ -22,7 +22,7 @@ const dataset: Dataset = {
 
 // Deterministic stub content (full key coverage) so the smoke test doesn't depend on authored prose.
 const content = {
-    SITE: { title: "Awesome AI Repos", tagline: "T", pitch: "PITCH", footer: "FOOT" },
+    SITE: { title: "Awesome AI Repos", tagline: "{repoCount} repos tracked", pitch: "PITCH", footer: "FOOT" },
     DOMAIN_COPY: Object.fromEntries(DOMAINS.map(d => [d, { emoji: "✨", blurb: `blurb-${d}` }])) as any,
     SUBDOMAIN_COPY: Object.fromEntries(DOMAINS.map(d =>
         [d, Object.fromEntries(SUBDOMAINS_BY_DOMAIN[d as Domain].map(s => [s, `one-${s}`]))])) as any,
@@ -46,6 +46,13 @@ describe("buildAllPages", () => {
 
     it("every generated file starts with the banner", () => {
         for (const [path, c] of files) expect(c.startsWith(BANNER), `${path}`).toBe(true)
+    })
+
+    it("substitutes the live repo count into SITE copy, leaving no {repoCount} token", () => {
+        const r = files.get("README.md")!
+        expect(r).not.toContain("{repoCount}")
+        // 4 repos in the fixture -> floor to nearest 100 -> "0+"
+        expect(r).toContain("0+ repos tracked")
     })
 
     it("README carries pitch, badges, stat table, and slash-subdomain deep-link", () => {

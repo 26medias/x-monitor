@@ -109,8 +109,13 @@ function readmeVM(ds: Dataset, c: Content) {
             })),
         }
     })
+    // Live repo count, rounded down to the nearest 100 with a "+" (e.g. 3,479 -> "3,400+").
+    // Replaces the {repoCount} token in the authored SITE copy so the headline never goes stale.
+    const repoCountLabel = `${fmt(Math.floor(totalRepos / 100) * 100)}+`
+    const fill = (s: string) => s.replaceAll("{repoCount}", repoCountLabel)
+
     return {
-        title: c.SITE.title, tagline: c.SITE.tagline, pitch: c.SITE.pitch, footer: c.SITE.footer,
+        title: fill(c.SITE.title), tagline: fill(c.SITE.tagline), pitch: fill(c.SITE.pitch), footer: fill(c.SITE.footer),
         badges, statHeader, statRows, byDomain: byDomainToc, byType: byTypeToc, bySubdomain,
     }
 }

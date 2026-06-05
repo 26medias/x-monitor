@@ -1,6 +1,7 @@
 // src/awesome/content.ts
 // Single source of all authored prose. Edited by humans / the copy workflow phase.
 // Keys are driven by schema.ts; the bijection test in awesome-content.test.ts enforces coverage.
+// The {repoCount} token in SITE copy is replaced with the live total at build time.
 import { type Domain, type RepoType } from "../schema.ts"
 
 export interface CategoryCopy { emoji: string; blurb: string }
@@ -8,7 +9,7 @@ export interface PageIntro { title?: string; intro: string }
 
 export const SITE: { title: string; tagline: string; pitch: string; footer: string } = {
     title: "Awesome AI Repos",
-    tagline: "3,400+ AI and agent repos, auto-distilled from what's actually being shared on X — ranked, classified, and worth your stars.",
+    tagline: "{repoCount} AI and agent repos, auto-distilled from what's actually being shared on X — ranked, classified, and worth your stars.",
     pitch: "The frontier moves daily, and the best new AI tooling rarely lands on a press release — it drops in a tweet. This catalog watches X for the repos developers are genuinely shipping and sharing, then filters to the ones with traction (10+ stars) and sorts the signal from the hype.\n\nEvery repo is auto-classified into a real taxonomy: **19 domains** from Video, Audio, and Code to Robotics, Security, Finance, and Science — sliced further into focused subdomains like *CLI Coding Agent*, *RAG*, *Voice Cloning*, *Gaussian Splatting*, and *Inference Server*. Each entry is also tagged by **type** — agent framework, MCP server, library, model weights, skill pack, paper code, and more — so you can jump straight to the shape of thing you need.\n\nNo endless scrolling, no SEO sludge. Whether you're hunting an agent framework, a self-hostable inference stack, the latest diffusion tooling, or just want to see what's heating up this week, you'll find it here faster than anywhere else.\n\nBookmark it. The frontier won't wait, and neither does this list.",
     footer: "Explore the full, sortable catalog at **[gh-ai.leap-forward.ca](https://gh-ai.leap-forward.ca/)** — filter by domain, language, or star count and dig into anything that catches your eye. This list is auto-generated and continuously refreshed as new repos surface on X, so check back often. Found something great? Go give it a star. 🛰️",
 }
