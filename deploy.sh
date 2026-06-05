@@ -11,16 +11,21 @@ AWESOME_DIR="$SCRIPT_DIR/../awesome-ai-repos"
 echo "Rebuilding awesome-ai-repos markdown..."
 npm run --silent build:awesome -- --out "$AWESOME_DIR"
 
-# --- 2. Commit & push the catalog, but only if it actually changed ---
-# (build:awesome is byte-stable, so an unchanged dataset produces no diff)
+# --- 2. Commit the catalog if it changed, then push ---
+# build:awesome is byte-stable, so an unchanged dataset produces no diff/commit.
+# The push is unconditional (and idempotent: "Everything up-to-date" when nothing
+# is pending) so a commit left unpushed by an earlier failed run still gets synced.
 if [ ! -d "$AWESOME_DIR/.git" ]; then
     echo "WARNING: $AWESOME_DIR is not a git repo — skipping commit/push." >&2
-elif [ -z "$(git -C "$AWESOME_DIR" status --porcelain)" ]; then
-    echo "Catalog unchanged — nothing to commit."
 else
-    echo "Catalog changed — committing & pushing to GitHub..."
-    git -C "$AWESOME_DIR" add -A
-    git -C "$AWESOME_DIR" commit -m "Rebuild catalog ($(date -u +%Y-%m-%d))"
+    if [ -n "$(git -C "$AWESOME_DIR" status --porcelain)" ]; then
+        echo "Catalog changed — committing..."
+        git -C "$AWESOME_DIR" add -A
+        git -C "$AWESOME_DIR" commit -m "Rebuild catalog ($(date -u +%Y-%m-%d))"
+    else
+        echo "Catalog unchanged — nothing to commit."
+    fi
+    echo "Pushing catalog to GitHub..."
     git -C "$AWESOME_DIR" push origin HEAD
 fi
 
