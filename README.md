@@ -143,16 +143,25 @@ The single source of truth. 13 columns:
 | `targets` | `;`-separated target tools (e.g. `Claude Code;Cursor`) |
 | `is_resource_list` | `true` if the repo is itself an awesome-list/meta-resource |
 
-The full taxonomy (every domain, its subdomains, the type/platform/target enums) lives in [`src/schema.ts`](src/schema.ts) — the single source used by both the Gemini prompts and the TypeScript types.
+The full taxonomy (every domain, its subdomains, the type/platform/target enums) lives in [`src/schema.ts`](src/schema.ts) — the single source used by both the classifier prompts and the TypeScript types.
 
 ## Environment variables
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `GEMINI_API_KEY` | yes | Google Gemini API key |
+| `LLM_PROVIDER` | no | `gemini` (default) or `inception` |
+| `GEMINI_API_KEY` | if provider=gemini | Google Gemini API key |
+| `INCEPTIONLABS_API_KEY` | if provider=inception | InceptionLabs API key (`INCEPTION_API_KEY` also accepted) |
+| `GEMINI_MODEL` | no | Override the Gemini model (default `gemini-2.5-flash`) |
+| `INCEPTION_MODEL` | no | Override the Inception model (default `mercury-2`) |
 | `CDP_URL` | no | Chrome DevTools Protocol URL (default `http://localhost:9222`) |
 | `GITHUB_TOKEN` | no | GitHub token — raises the API rate limit from 60 to 5,000 req/hr |
 | `X_USERNAME` / `X_PASSWORD` | no | Used only by `npm run login` |
+
+Configure the provider through `.env` only. `dotenv` never overwrites a variable that is already
+set in the environment, so a `systemd` `Environment=` line would silently win over `.env`; and it
+resolves `.env` relative to the working directory, so services must run with the repo root as their
+`WorkingDirectory`.
 
 ## Project structure
 

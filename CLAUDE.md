@@ -21,7 +21,7 @@ npm run scrape -- --subject AI --max-posts 10 --top-comments 20
 # Discover GitHub repos from X posts and append to CSV
 npm run discover -- --max-posts 20 --top-comments 5 --like --timer 60 --timer-variation 15
 
-# Reclassify existing repos in the CSV with updated Gemini prompts
+# One-shot legacy CSV migration (NOT a general re-classifier — it reads the old 7-column schema)
 npm run reclassify
 
 # Tests, type-check, watch mode
@@ -34,7 +34,7 @@ Tests live in `src/tests/**/*.test.ts`.
 
 ## Architecture
 
-The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Protocol (CDP) endpoint, classifies posts with Gemini 2.5 Flash, and optionally resolves linked URLs to GitHub repos via the GitHub API.
+The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Protocol (CDP) endpoint, classifies posts with Gemini 2.5 Flash or InceptionLabs Mercury 2 (selected by `LLM_PROVIDER`), and optionally resolves linked URLs to GitHub repos via the GitHub API.
 
 **Two entry points:**
 - `src/main.ts` (`npm run scrape`) — scrape feed → classify → scrape full post pages → download media → write `data/YYYY-MM-DD/{postId}.json`
@@ -43,7 +43,9 @@ The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Pr
 **Key modules:**
 - `browser.ts` — Playwright CDP connection; human-like helpers (`humanType`, `humanScroll`, `mouseJitter`, `delay`)
 - `scrape-feed.ts` / `scrape-post.ts` — DOM scraping; `dom-extract.ts` runs inside the browser context (injected via Playwright `evaluate`)
-- `classify.ts` — Gemini client wrapper; batches posts into a single prompt and parses the JSON array response
+- `classify.ts` — Provider-agnostic prompt building and parsing; transport lives in `llm.ts`
+- `llm.ts` — Provider transport: `LlmClient` interface, Gemini and Inception clients, and `makeLlmClient(env)` which picks one from `LLM_PROVIDER`
+- `parse-json.ts` — Coerces an LLM response into a JSON array, tolerating fences and prose
 - `classify-repo.ts` — Separate Gemini prompt for repo classification using the taxonomy in `schema.ts`
 - `resolve-links.ts` — Follows short-link redirects and calls `api.github.com/repos/:owner/:repo`
 - `storage.ts` — JSON file I/O and date helpers; `csv.ts` — CSV read/write for `data/github-repos.csv`
@@ -56,7 +58,16 @@ The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Pr
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `GEMINI_API_KEY` | yes | Google Gemini API key |
+| `LLM_PROVIDER` | no | `gemini` (default) or `inception` |
+| `GEMINI_API_KEY` | if provider=gemini | Google Gemini API key |
+| `INCEPTIONLABS_API_KEY` | if provider=inception | InceptionLabs API key (`INCEPTION_API_KEY` also accepted) |
+| `GEMINI_MODEL` | no | Override the Gemini model (default `gemini-2.5-flash`) |
+| `INCEPTION_MODEL` | no | Override the Inception model (default `mercury-2`) |
 | `CDP_URL` | no | Chrome DevTools Protocol URL (default `http://localhost:9222`) |
 | `GITHUB_TOKEN` | no | GitHub PAT — raises rate limit from 60 to 5000 req/hr |
 | `X_USERNAME` / `X_PASSWORD` | no | Used only by `npm run login` |
+
+Configure the provider through `.env` only. `dotenv` never overwrites a variable that is already
+set in the environment, so a `systemd` `Environment=` line would silently win over `.env`; and it
+resolves `.env` relative to the working directory, so services must run with the repo root as their
+`WorkingDirectory`.
