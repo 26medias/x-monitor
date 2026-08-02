@@ -5,14 +5,15 @@ import { fileURLToPath } from "node:url"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { authenticate } from "./auth.ts"
 import { connectBrowser, delay, rand } from "./browser.ts"
-import { classifyPosts, makeGeminiClient } from "./classify.ts"
+import { classifyPosts } from "./classify.ts"
+import { makeLlmClient, type LlmClient } from "./llm.ts"
 import { scrapeFeed } from "./scrape-feed.ts"
 import { scrapePostPage } from "./scrape-post.ts"
 import { Logger } from "./log.ts"
 import { fetchRepoInfo, parseGitHubRepo, resolveUrl, type GitHubRepo } from "./resolve-links.ts"
 import type { CliOptions, Post } from "./types.ts"
 import { CSV_HEADER, recordToCsvLine, loadExistingUrls, type RepoRecord } from "./csv.ts"
-import { classifyRepos, type RepoForClassification } from "./classify-repo.ts"
+import { classifyReposBatched, type RepoForClassification } from "./classify-repo.ts"
 
 /* ── Link collection ────────────────────────────────────────────── */
 
@@ -86,12 +87,12 @@ interface RunContext {
     csvPath: string
     logger: Logger
     cdpUrl: string
-    geminiKey: string
+    llm: LlmClient
     ghToken: string | undefined
 }
 
 async function runOnce(ctx: RunContext): Promise<number> {
-    const { opts, rootDir, csvPath, logger, cdpUrl, geminiKey, ghToken } = ctx
+    const { opts, rootDir, csvPath, logger, cdpUrl, llm, ghToken } = ctx
 
     let launched
     try {
@@ -110,9 +111,8 @@ async function runOnce(ctx: RunContext): Promise<number> {
         logger.info(`scanned ${feedPosts.length} posts`)
 
         // 2. Classify
-        const client = makeGeminiClient(geminiKey)
-        logger.info(`classifying against "${opts.subject}"`)
-        const classifications = await classifyPosts(feedPosts, opts.subject, client)
+        logger.info(`classifying against "${opts.subject}" via ${llm.provider} (${llm.model})`)
+        const classifications = await classifyPosts(feedPosts, opts.subject, llm)
         for (const p of feedPosts) {
             const c = classifications.get(p.id)
             if (c) p.category = c
@@ -200,7 +200,7 @@ async function runOnce(ctx: RunContext): Promise<number> {
             }
         }
 
-        // 6. Classify with Gemini (multi-facet)
+        // 6. Classify repos (multi-facet, batched)
         logger.info(`classifying ${resolved.length} repos`)
         const forClassifier: RepoForClassification[] = resolved.map((r, i) => ({
             idx: i,
@@ -211,10 +211,8 @@ async function runOnce(ctx: RunContext): Promise<number> {
             topics: r.repo.topics,
             tweetText: r.tweetText,
         }))
-        const classMap = await classifyRepos(forClassifier, client)
-        if (classMap.size < forClassifier.length) {
-            logger.warn(`classifier returned ${classMap.size}/${forClassifier.length} entries; using fallbacks for missing rows`)
-        }
+        const classMap = await classifyReposBatched(forClassifier, llm, logger)
+        if (classMap === null) return 1
 
         // 7. Append to CSV
         const newRows: RepoRecord[] = resolved.map((r, i) => {
@@ -269,12 +267,18 @@ async function main(): Promise<number> {
     const opts = parseFlags(process.argv.slice(2))
     const logger = new Logger()
 
-    const geminiKey = process.env.GEMINI_API_KEY
-    if (!geminiKey) { logger.error("config", "GEMINI_API_KEY required in .env"); return 1 }
+    let llm: LlmClient
+    try {
+        llm = makeLlmClient(process.env)
+    } catch (e) {
+        logger.error("config", (e as Error).message)
+        return 1
+    }
+    logger.info(`classifier: ${llm.provider} (${llm.model})`)
 
     const cdpUrl = process.env.CDP_URL ?? "http://localhost:9222"
     const ghToken = process.env.GITHUB_TOKEN
-    const ctx: RunContext = { opts, rootDir, csvPath, logger, cdpUrl, geminiKey, ghToken }
+    const ctx: RunContext = { opts, rootDir, csvPath, logger, cdpUrl, llm, ghToken }
 
     let lastCode = 0
     while (true) {
