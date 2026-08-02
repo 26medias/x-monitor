@@ -12,8 +12,8 @@ import "dotenv/config"
 import { readFile, writeFile, copyFile, constants } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { makeGeminiClient } from "./classify.ts"
-import { classifyRepos, type RepoForClassification } from "./classify-repo.ts"
+import { makeLlmClient, type LlmClient } from "./llm.ts"
+import { classifyRepos, REPO_BATCH_SIZE, type RepoForClassification } from "./classify-repo.ts"
 import {
     CSV_HEADER,
     parseCsvLine,
@@ -34,7 +34,6 @@ interface LegacyRow {
 }
 
 const LEGACY_COLS = ["repo_author", "repo_name", "repo_url", "stars", "postid", "description", "category"] as const
-const BATCH_SIZE = 20
 
 function parseLimitFlag(argv: string[]): number {
     for (let i = 0; i < argv.length; i++) {
@@ -75,8 +74,13 @@ async function main(): Promise<number> {
     const v2Path = join(rootDir, "data", "github-repos.v2.csv")
     const logger = new Logger()
 
-    const geminiKey = process.env.GEMINI_API_KEY
-    if (!geminiKey) { logger.error("config", "GEMINI_API_KEY required in .env"); return 1 }
+    let client: LlmClient
+    try {
+        client = makeLlmClient(process.env)
+    } catch (e) {
+        logger.error("config", (e as Error).message)
+        return 1
+    }
     const ghToken = process.env.GITHUB_TOKEN
     if (!ghToken) {
         logger.warn(`GITHUB_TOKEN not set — GitHub rate limit is 60/hr; large runs will mostly produce empty language values`)
@@ -114,11 +118,10 @@ async function main(): Promise<number> {
     }
 
     // 4. Classify in batches of 20 (keeps prompts under Gemini's input limit)
-    const client = makeGeminiClient(geminiKey)
-    logger.info(`classifying in batches of ${BATCH_SIZE}`)
+    logger.info(`classifying in batches of ${REPO_BATCH_SIZE} via ${client.provider} (${client.model})`)
     const classified: RepoRecord[] = []
 
-    await chunked(rows.map((row, idx) => ({ row, idx })), BATCH_SIZE, async (batch) => {
+    await chunked(rows.map((row, idx) => ({ row, idx })), REPO_BATCH_SIZE, async (batch) => {
         const forClassifier: RepoForClassification[] = batch.map(({ row, idx }) => ({
             idx,
             owner: row.repo_author,

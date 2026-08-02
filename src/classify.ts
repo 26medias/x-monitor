@@ -1,23 +1,23 @@
 // src/classify.ts
-import { GoogleGenerativeAI } from "@google/generative-ai"
+import type { JsonSchema, LlmClient } from "./llm.ts"
+import { parseJsonArray } from "./parse-json.ts"
 import type { Classification, Post } from "./types.ts"
 
-export interface GeminiClient {
-    classify(prompt: string): Promise<string>
-}
-
-export function makeGeminiClient(apiKey: string): GeminiClient {
-    const genAI = new GoogleGenerativeAI(apiKey)
-    const model = genAI.getGenerativeModel({
-        model: "gemini-2.5-flash",
-        generationConfig: { responseMimeType: "application/json" },
-    })
-    return {
-        async classify(prompt: string): Promise<string> {
-            const result = await model.generateContent(prompt)
-            return result.response.text()
+const POST_SCHEMA: JsonSchema = {
+    name: "PostClassifications",
+    schema: {
+        type: "array",
+        items: {
+            type: "object",
+            properties: {
+                id: { type: "string" },
+                matched: { type: "boolean" },
+                reasoning: { type: "string" },
+            },
+            required: ["id", "matched", "reasoning"],
+            additionalProperties: false,
         },
-    }
+    },
 }
 
 interface ClassifyResponseItem {
@@ -38,31 +38,29 @@ function buildPrompt(posts: Post[], subject: string): string {
     ].join("\n")
 }
 
-function stripFences(s: string): string {
-    const trimmed = s.trim()
-    if (trimmed.startsWith("```")) {
-        return trimmed.replace(/^```(?:json)?\n?/, "").replace(/```$/, "").trim()
-    }
-    return trimmed
-}
-
 export async function classifyPosts(
     posts: Post[],
     subject: string,
-    client: GeminiClient,
+    client: LlmClient,
 ): Promise<Map<string, Classification>> {
-    const raw = await client.classify(buildPrompt(posts, subject))
-    let parsed: ClassifyResponseItem[]
-    try {
-        parsed = JSON.parse(stripFences(raw))
-    } catch (e) {
-        throw new Error(`classifier returned non-JSON: ${(e as Error).message}: ${raw.slice(0, 200)}`)
+    const raw = await client.classify(buildPrompt(posts, subject), POST_SCHEMA)
+    const parsed = parseJsonArray(raw)
+    if (!parsed.ok) {
+        throw new Error(
+            parsed.reason === "parse"
+                ? `classifier returned non-JSON: ${raw.slice(0, 200)}`
+                : `classifier response is not an array: ${raw.slice(0, 200)}`,
+        )
     }
-    if (!Array.isArray(parsed)) {
-        throw new Error(`classifier response is not an array: ${raw.slice(0, 200)}`)
+    if (parsed.via !== "direct") {
+        console.warn(`classifyPosts: recovered the array via "${parsed.via}" rather than a bare response`)
     }
     const byId = new Map<string, Classification>()
-    for (const item of parsed) {
+    for (const entry of parsed.value) {
+        // parseJsonArray only type-checks the head, so guard every element.
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue
+        const item = entry as Partial<ClassifyResponseItem>
+        if (typeof item.id !== "string") continue
         byId.set(item.id, { matched: !!item.matched, reasoning: String(item.reasoning ?? ""), subject })
     }
     for (const p of posts) {
