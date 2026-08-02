@@ -1,5 +1,6 @@
 // src/classify-repo.ts
 import type { GeminiClient } from "./classify.ts"
+import type { LlmClient } from "./llm.ts"
 import {
     DOMAINS,
     SUBDOMAINS_BY_DOMAIN,
@@ -123,6 +124,53 @@ export async function classifyRepos(
     for (const item of parsed) {
         if (typeof item.idx !== "number") continue
         out.set(item.idx, coerce(item))
+    }
+    return out
+}
+
+/** Shared by discover-repos.ts and reclassify.ts — these must not drift. */
+export const REPO_BATCH_SIZE = 20
+
+/** Structural subset of Logger, so this module stays independent of log.ts. */
+export interface BatchLogger {
+    warn(message: string): void
+    error(scope: string, message: string): void
+}
+
+/**
+ * Classifies repos in batches, renumbering each batch 0..k-1 so the model never
+ * sees indices it might "helpfully" renormalise, then mapping results back onto
+ * the caller's global indices.
+ *
+ * Returns null when any batch comes back completely empty — the caller MUST NOT
+ * write anything in that case. Nothing has been persisted yet, so the next run
+ * simply re-resolves; writing fallback rows instead would pin them permanently
+ * via loadExistingUrls.
+ */
+export async function classifyReposBatched(
+    repos: RepoForClassification[],
+    client: LlmClient,
+    logger: BatchLogger,
+): Promise<Map<number, RepoClassification> | null> {
+    const out = new Map<number, RepoClassification>()
+    for (let start = 0; start < repos.length; start += REPO_BATCH_SIZE) {
+        const batch = repos.slice(start, start + REPO_BATCH_SIZE)
+        const local = batch.map((repo, i) => ({ ...repo, idx: i }))
+        const partial = await classifyRepos(local, client)
+        if (partial.size === 0) {
+            logger.error(
+                "classify",
+                `classifier returned 0/${batch.length} for the batch at offset ${start}; skipping CSV write so the next run can retry`,
+            )
+            return null
+        }
+        for (const [localIdx, classification] of partial) {
+            if (localIdx < 0 || localIdx >= batch.length) continue
+            out.set(batch[localIdx].idx, classification)
+        }
+    }
+    if (out.size < repos.length) {
+        logger.warn(`classifier returned ${out.size}/${repos.length} entries; using fallbacks for missing rows`)
     }
     return out
 }
