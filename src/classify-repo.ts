@@ -1,6 +1,6 @@
 // src/classify-repo.ts
-import type { GeminiClient } from "./classify.ts"
-import type { LlmClient } from "./llm.ts"
+import type { JsonSchema, LlmClient } from "./llm.ts"
+import { parseJsonArray } from "./parse-json.ts"
 import {
     DOMAINS,
     SUBDOMAINS_BY_DOMAIN,
@@ -41,6 +41,33 @@ const REPO_TYPE_SET = new Set<string>(REPO_TYPES)
 const PLATFORM_SET = new Set<string>(PLATFORMS)
 const TARGET_SET = new Set<string>(TARGETS)
 
+const REPO_SCHEMA: JsonSchema = {
+    name: "RepoClassifications",
+    schema: {
+        type: "array",
+        items: {
+            type: "object",
+            properties: {
+                idx: { type: "number" },
+                description: { type: "string" },
+                domain: { type: "string", enum: [...DOMAINS] },
+                // subdomain is domain-dependent, so it cannot be a flat enum;
+                // coerce() validates it against SUBDOMAINS_BY_DOMAIN.
+                subdomain: { type: "string" },
+                repo_type: { type: "string", enum: [...REPO_TYPES] },
+                platforms: { type: "array", items: { type: "string", enum: [...PLATFORMS] } },
+                targets: { type: "array", items: { type: "string", enum: [...TARGETS] } },
+                is_resource_list: { type: "boolean" },
+            },
+            required: [
+                "idx", "description", "domain", "subdomain",
+                "repo_type", "platforms", "targets", "is_resource_list",
+            ],
+            additionalProperties: false,
+        },
+    },
+}
+
 function buildPrompt(repos: RepoForClassification[]): string {
     const items = repos.map((r) => ({
         idx: r.idx,
@@ -75,12 +102,6 @@ function buildPrompt(repos: RepoForClassification[]): string {
     ].join("\n")
 }
 
-function stripFences(s: string): string {
-    const t = s.trim()
-    if (t.startsWith("```")) return t.replace(/^```(?:json)?\n?/, "").replace(/```$/, "").trim()
-    return t
-}
-
 function coerce(raw: RawClassification): RepoClassification {
     const domain: Domain = DOMAIN_SET.has(raw.domain) ? raw.domain as Domain : "Other"
     const subList = SUBDOMAINS_BY_DOMAIN[domain]
@@ -105,25 +126,27 @@ function coerce(raw: RawClassification): RepoClassification {
 
 export async function classifyRepos(
     repos: RepoForClassification[],
-    client: GeminiClient,
+    client: LlmClient,
 ): Promise<Map<number, RepoClassification>> {
     if (repos.length === 0) return new Map()
-    const raw = await client.classify(buildPrompt(repos))
-    let parsed: RawClassification[]
-    try {
-        parsed = JSON.parse(stripFences(raw)) as RawClassification[]
-        if (!Array.isArray(parsed)) {
-            console.warn(`classifyRepos: response was not an array, got: ${raw.slice(0, 200)}`)
-            return new Map()
-        }
-    } catch (e) {
-        console.warn(`classifyRepos: failed to parse response: ${(e as Error).message}: ${raw.slice(0, 200)}`)
+    const raw = await client.classify(buildPrompt(repos), REPO_SCHEMA)
+    const parsed = parseJsonArray(raw)
+    if (!parsed.ok) {
+        const what = parsed.reason === "parse" ? "failed to parse response" : "response was not an array"
+        console.warn(`classifyRepos: ${what}: ${raw.slice(0, 200)}`)
         return new Map()
     }
+    if (parsed.via !== "direct") {
+        // Early warning that the structured-output contract has stopped holding.
+        console.warn(`classifyRepos: recovered the array via "${parsed.via}" rather than a bare response`)
+    }
     const out = new Map<number, RepoClassification>()
-    for (const item of parsed) {
+    for (const entry of parsed.value) {
+        // parseJsonArray only type-checks the head, so guard every element.
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue
+        const item = entry as Partial<RawClassification>
         if (typeof item.idx !== "number") continue
-        out.set(item.idx, coerce(item))
+        out.set(item.idx, coerce(item as RawClassification))
     }
     return out
 }

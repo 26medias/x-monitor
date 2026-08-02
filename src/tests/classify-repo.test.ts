@@ -1,7 +1,7 @@
 // src/tests/classify-repo.test.ts
 import { describe, it, expect, vi } from "vitest"
 import { classifyRepos, type RepoForClassification } from "../classify-repo.ts"
-import type { GeminiClient } from "../classify.ts"
+import type { LlmClient } from "../llm.ts"
 
 const mkRepo = (idx: number, name: string, ghDescription: string, language = "Python"): RepoForClassification => ({
     idx,
@@ -19,7 +19,9 @@ describe("classifyRepos", () => {
             mkRepo(0, "video-tool", "Open-source video editor"),
             mkRepo(1, "claude-skills", "Curated Claude Code skill packs"),
         ]
-        const client: GeminiClient = {
+        const client: LlmClient = {
+            provider: "gemini",
+            model: "test",
             classify: vi.fn().mockResolvedValue(JSON.stringify([
                 {
                     idx: 0,
@@ -69,7 +71,9 @@ describe("classifyRepos", () => {
     })
 
     it("strips markdown code fences from response", async () => {
-        const client: GeminiClient = {
+        const client: LlmClient = {
+            provider: "gemini",
+            model: "test",
             classify: vi.fn().mockResolvedValue(
                 '```json\n[{"idx":0,"description":"x","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":[],"targets":[],"is_resource_list":false}]\n```',
             ),
@@ -79,7 +83,9 @@ describe("classifyRepos", () => {
     })
 
     it("falls back to safe defaults for invalid enum values", async () => {
-        const client: GeminiClient = {
+        const client: LlmClient = {
+            provider: "gemini",
+            model: "test",
             classify: vi.fn().mockResolvedValue(JSON.stringify([
                 {
                     idx: 0,
@@ -104,15 +110,48 @@ describe("classifyRepos", () => {
     })
 
     it("returns empty map when input is empty (no Gemini call)", async () => {
-        const client: GeminiClient = { classify: vi.fn() }
+        const client: LlmClient = { provider: "gemini", model: "test", classify: vi.fn() }
         const result = await classifyRepos([], client)
         expect(result.size).toBe(0)
         expect(client.classify).not.toHaveBeenCalled()
     })
 
     it("returns empty map when response is malformed", async () => {
-        const client: GeminiClient = { classify: vi.fn().mockResolvedValue("not json") }
+        const client: LlmClient = { provider: "gemini", model: "test", classify: vi.fn().mockResolvedValue("not json") }
         const result = await classifyRepos([mkRepo(0, "a", "b")], client)
         expect(result.size).toBe(0)
     })
+})
+
+it("builds an array-rooted schema carrying the taxonomy enums", async () => {
+    const client: LlmClient = { provider: "inception", model: "mercury-2", classify: vi.fn().mockResolvedValue("[]") }
+    await classifyRepos([mkRepo(0, "a", "b")], client)
+    const schema = (client.classify as ReturnType<typeof vi.fn>).mock.calls[0][1]
+    expect(schema.schema.type).toBe("array")
+    expect(schema.schema.items.properties.domain.enum).toContain("Other")
+    expect(schema.schema.items.properties.platforms.items.enum.length).toBeGreaterThan(0)
+})
+
+it("recovers a prose-prefixed fenced array", async () => {
+    const client: LlmClient = {
+        provider: "inception",
+        model: "mercury-2",
+        classify: vi.fn().mockResolvedValue(
+            'Sure, here you go:\n```json\n[{"idx":0,"description":"d","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":[],"targets":[],"is_resource_list":false}]\n```',
+        ),
+    }
+    const out = await classifyRepos([mkRepo(0, "a", "b")], client)
+    expect(out.get(0)?.domain).toBe("Other")
+})
+
+it("skips a null element instead of throwing", async () => {
+    const client: LlmClient = {
+        provider: "inception",
+        model: "mercury-2",
+        classify: vi.fn().mockResolvedValue(
+            '[{"idx":0,"description":"d","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":[],"targets":[],"is_resource_list":false},null]',
+        ),
+    }
+    const out = await classifyRepos([mkRepo(0, "a", "b")], client)
+    expect(out.size).toBe(1)
 })
