@@ -273,11 +273,18 @@ Extraction order:
 2. Else, extract the **first fenced code block anywhere** in the string (not only at position 0) and
    parse that. Handles `Here is the JSON:\n```json\n[...]\n``` `.
 3. Else, slice from the first `[` to the last `]` and parse that.
-4. If the result is an array → `{ok: true}`.
-5. If it is a non-array object, unwrap **only** when: the key is in the allowlist
-   `["results","result","data","items","classifications"]`, its value is an array, and either the
-   array is empty or its first element is a non-null object.
+4. A candidate is accepted **only** if it is an array that is empty or whose first element is a
+   non-null, non-array object. This rule applies at **every** acceptance point, including the
+   bracket slice — not just inside the unwrap branch below.
+5. A non-array object is unwrapped only via the allowlist
+   `["results","result","data","items","classifications"]`, and the unwrapped value must itself
+   satisfy rule 4.
 6. Otherwise `{ok:false, reason:"shape"}`; unparseable input is `reason:"parse"`.
+
+Rule 4 is what makes the bracket-slice fallback safe. Without it, step 3 would slice `["Web"]` out of
+a bare result object and hand it back as the result set — re-introducing the exact bug the allowlist
+was added to prevent. It also means a wrapper under a *non*-allowlisted key can still be recovered by
+step 3, which is desirable: the array-of-objects check, not the key name, is doing the real work.
 
 The allowlist plus the element-type check exist because "the object's only array value" is not a
 safe signal. A single-item batch answered as a bare object —
@@ -313,11 +320,12 @@ is permanent `Other`/`Other`/`Library` rows in the published catalog that no lat
 The existing partial-failure warning at line 215 is left as-is: a partial result still means most
 rows are correct, and dropping the whole batch for one missing entry would be worse.
 
-`discover-repos.ts` also gains `BATCH_SIZE = 20` chunking for `classifyRepos`, matching
-`reclassify.ts`. Today it sends every resolved repo in one call. The `chunked` helper in
-`reclassify.ts` is private; extract it to a shared module and use it in both. This is a deliberate
+`discover-repos.ts` also gains `REPO_BATCH_SIZE = 20` chunking for `classifyRepos`, matching
+`reclassify.ts`'s `BATCH_SIZE`. Today it sends every resolved repo in one call. This is a deliberate
 scope addition: combined with the `finish_reason` guard it removes truncation as a corruption route,
-and it bounds latency per call.
+and it bounds latency per call. It is a local accumulate-into-a-Map loop, not a shared helper —
+`reclassify.ts`'s private `chunked()` returns `Promise<U[]>`, which fits this use badly, and one
+four-line loop is clearer than generalising for two callers.
 
 Post classification (`classifyPosts`, line 115) stays unchunked — it fails loudly, so a truncated
 response cannot corrupt anything.
@@ -352,12 +360,11 @@ or `runOnce`'s destructure. `npm run typecheck` will not catch it.
 |---|---|
 | `src/llm.ts` | **new** — interface, both clients, factory |
 | `src/parse-json.ts` | **new** — `parseJsonArray`, replacing both `stripFences` copies |
-| `src/chunk.ts` | **new** — `chunked` helper extracted from `reclassify.ts` |
 | `src/classify.ts` | drop transport; item schema; `parseJsonArray`; still throws |
 | `src/classify-repo.ts` | type rename; item schema from `schema.ts`; `parseJsonArray`; still warns + empty Map |
 | `src/main.ts` | `makeLlmClient`; validation before browser connect |
 | `src/discover-repos.ts` | `makeLlmClient`; `RunContext.llm`; zero-result guard; batch chunking; stale comment |
-| `src/reclassify.ts` | `makeLlmClient`; import shared `chunked` |
+| `src/reclassify.ts` | `makeLlmClient` only; keeps its private `chunked()` |
 | `src/tests/llm.test.ts` | **new** |
 | `src/tests/parse-json.test.ts` | **new** |
 | `src/tests/classify.test.ts`, `src/tests/classify-repo.test.ts` | type rename; failure-mode + unwrap cases |
