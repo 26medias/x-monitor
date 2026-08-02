@@ -2,7 +2,7 @@
 
 - **Date:** 2026-08-02
 - **Branch:** `feat/inception-mercury-provider`
-- **Status:** design approved, pending review
+- **Status:** revision 2 — incorporates gate-1 review + live API probes
 
 ## 1. Problem
 
@@ -10,270 +10,449 @@ x-monitor hard-codes Google Gemini 2.5 Flash as its only classifier. The model i
 `src/classify.ts`, and all three entry points (`main.ts`, `discover-repos.ts`, `reclassify.ts`)
 independently read `GEMINI_API_KEY` and call `makeGeminiClient(key)`.
 
-We want to run InceptionLabs Mercury 2 instead — it is cheaper ($0.25/$0.75 per 1M in/out) and
-markedly faster — without dropping Gemini support. The project is open source, so users who have a
-Gemini key and no Inception key must keep working with no change to their `.env`.
+We want to run InceptionLabs Mercury 2 instead — cheaper ($0.25/$0.75 per 1M in/out) and faster —
+without dropping Gemini. The project is open source, so a user with only a Gemini key must keep
+working with no `.env` change.
 
 ## 2. Goals and non-goals
 
 **Goals**
 
-- Mercury 2 usable as a drop-in replacement for both classification jobs (post classification and
-  repo classification).
+- Mercury 2 usable for both classification jobs (posts and repos).
 - Provider chosen by `.env`, defaulting to Gemini so existing installs are untouched.
 - No new runtime dependency.
-- Unit tests that make no network calls.
+- Unit tests that make no network calls and do not depend on the host's environment.
+- No new way for a bad model response to silently corrupt the published catalog.
 
 **Non-goals**
 
-- Streaming, tool calling, or the FIM/edit endpoints.
-- Per-job provider selection (e.g. posts on Gemini, repos on Mercury).
-- Adding retry/backoff. Neither provider path retries today; that stays true. See §7.
+- Streaming, tool calling, FIM/edit endpoints.
+- Per-job provider selection.
+- Retry/backoff on transient errors. Neither path retries today; that stays true (§8).
 - Token/cost accounting.
+- Fixing `src/reclassify.ts` (§8, N1).
 
-## 3. Current state
+## 3. Evidence base
 
-`src/classify.ts` mixes two responsibilities: it owns the Gemini transport (lines 1–21) and it
-builds/parses the post-classification prompt (lines 23–74).
+Every API claim below was verified against the live API on 2026-08-02 using the project's real
+prompts, not inferred from docs. Probe scripts are throwaway; results are recorded here.
 
-```ts
-export interface GeminiClient {
-    classify(prompt: string): Promise<string>
-}
-```
+**Probe 1 — post prompt, 3 posts.** No `response_format`: bare top-level array, 424 tokens, 1.0s,
+correct classifications. With `response_format: {type:"json_object"}`: wrapped in `{"result": [...]}`
+and 2.4× the tokens (621 reasoning vs 138). Conclusion: `json_object` is both wrong-shaped and
+more expensive.
 
-That one-method interface is already the right seam. `classify-repo.ts` imports the *type* only and
-never constructs a client; both test files mock it with a plain object. So the work is a provider
-factory swap, not a refactor of the classification logic.
+**Probe 2 — repo prompt, 20 repos, full taxonomy.** Three modes, all returning 20/20 `idx`:
 
-Call sites:
+| Mode | Root shape | `finish_reason` | Total tokens | Latency |
+|---|---|---|---|---|
+| no `response_format` | ` ```json\n[...]\n``` ` (fenced) | stop | 7778 | 5.3s |
+| `json_schema`, **array root** | bare `[...]` | stop | 7937 | 7.5s |
+| `json_schema`, object root | `{"results": [...]}` | stop | 6231 | 5.3s |
+
+Three facts follow:
+
+1. **Inception accepts an array root under `strict: true`.** OpenAI's strict mode does not; this API
+   does. This is the single most important finding — it means the response shape can be a contract
+   rather than a hope, *and* the contract yields exactly the bare array the existing parsers want.
+2. **Unconstrained output is not reliably bare.** The long repo prompt came back markdown-fenced
+   while the short post prompt did not. `stripFences` happens to handle that exact shape, but the
+   model is demonstrably willing to add framing, and a `Here is the JSON:` preamble would defeat
+   both `stripFences` copies (they only fire on `startsWith("```")`).
+3. **Reasoning tokens are not inline.** `message.content` contained no `<think>` block in any run;
+   `reasoning_tokens` is a separate billing field. `message` keys are
+   `["role","content","tool_calls","tool_call_id"]`.
+
+Observed but not acted on: the same repo classified differently across the three runs
+(langgraph → `Text/Other` twice, `Code/Coding Agent Framework` once). That is ordinary LLM variance
+at `temperature: 0.5`, not a defect in this design. See §8.
+
+## 4. Current state
+
+`src/classify.ts` mixes two responsibilities: the Gemini transport (lines 1–21) and the
+post-classification prompt build/parse (lines 23–74). The one-method `GeminiClient` interface is
+already the right seam — `classify-repo.ts` imports only the type, and both test files mock it with
+a plain object.
+
+`stripFences()` is **duplicated verbatim** in `classify.ts:41` and `classify-repo.ts:77`, both
+private. The two callers then diverge on an unusable response:
+
+| | behaviour |
+|---|---|
+| `classifyPosts` (`classify.ts:61`) | **throws** — run fails loudly |
+| `classifyRepos` (`classify-repo.ts:114`) | `console.warn` + **empty Map** — silent |
+
+That silence is load-bearing. `discover-repos.ts:215-237` warns about the short count and then
+**writes the rows anyway** with `domain:"Other"`, `subdomain:"Other"`, `repo_type:"Library"`, and
+the raw GitHub description. `loadExistingUrls` then treats those URLs as already-tracked on every
+later run, so one bad response permanently pins wrong rows into `data/github-repos.csv` — the
+published artifact. Fixed in §5.6.
+
+Call sites (verified by grep across `src/`; there is no fourth importer):
 
 | File | Line | Today |
 |---|---|---|
-| `src/main.ts` | 88–92, 117 | reads `GEMINI_API_KEY`, builds client inside `try` |
-| `src/discover-repos.ts` | 272–273, 113 | reads key in `main()`, threads `geminiKey: string` through `RunContext`, builds client per `runOnce()` iteration |
+| `src/main.ts` | 88–92, 117 | reads key, builds client inside browser `try` |
+| `src/discover-repos.ts` | 272–273, 113 | threads `geminiKey: string` via `RunContext`, rebuilds client per `runOnce()` |
 | `src/reclassify.ts` | 78–79, 117 | reads key, builds client |
 
-## 4. Design
+Batch sizes differ: `reclassify.ts` chunks at `BATCH_SIZE = 20`; `discover-repos.ts` passes **every**
+post (line 115) and **every** resolved repo (line 214) in one unchunked call.
 
-### 4.1 Module boundary
+## 5. Design
 
-Create **`src/llm.ts`** holding everything provider-related; leave `classify.ts` owning only prompt
-construction and parsing. Flat file, consistent with the project's flat `src/*.ts` layout.
+### 5.1 Module boundary
 
-`src/llm.ts` exports:
+Two new flat modules, consistent with the existing `src/*.ts` layout:
+
+- **`src/llm.ts`** — provider transport only.
+- **`src/parse-json.ts`** — response-to-array coercion, replacing both `stripFences` copies.
+
+`classify.ts` keeps only prompt construction and result mapping.
 
 ```ts
-export interface LlmClient {
-    classify(prompt: string): Promise<string>
-}
-
+// src/llm.ts
 export type LlmProvider = "gemini" | "inception"
+
+export interface LlmClient {
+    readonly provider: LlmProvider
+    readonly model: string
+    classify(prompt: string, schema?: JsonSchema): Promise<string>
+}
 
 export const DEFAULT_MODELS: Record<LlmProvider, string> = {
     gemini: "gemini-2.5-flash",
     inception: "mercury-2",
 }
 
-export function makeGeminiClient(apiKey: string, model?: string): LlmClient
-export function makeInceptionClient(apiKey: string, model?: string): LlmClient
-export function makeLlmClient(env?: NodeJS.ProcessEnv): LlmClient
+export function makeGeminiClient(apiKey: string, model: string): LlmClient
+export function makeInceptionClient(apiKey: string, model: string): LlmClient
+export function makeLlmClient(env: NodeJS.ProcessEnv): LlmClient
 ```
 
-`GeminiClient` is renamed to `LlmClient` across `classify.ts`, `classify-repo.ts`, and the two test
-files. It is an internal type with three consumers, so no deprecated alias is kept.
+`provider` and `model` are readonly fields, not just constructor arguments. Without them the factory
+is unobservable from a test: `LlmClient` exposes one method, `@google/generative-ai` does its own
+transport, and a stubbed `globalThis.fetch` sees nothing — so an implementation that returned the
+Mercury client for *both* providers would pass every factory assertion. They also improve log lines.
 
-`makeGeminiClient` moves verbatim out of `classify.ts` except that the model id becomes a parameter.
-`classify.ts` then imports `import type { LlmClient } from "./llm.ts"`.
+`model` is a **required** parameter on both factories. `makeLlmClient` always resolves one, so an
+optional parameter would only create a second, ambiguous source of truth.
 
-### 4.2 Configuration
+`GeminiClient` is renamed to `LlmClient` across `classify.ts`, `classify-repo.ts`, and both test
+files. No deprecated alias.
+
+### 5.2 Configuration
 
 ```bash
 LLM_PROVIDER=gemini          # gemini | inception   (default: gemini)
 GEMINI_API_KEY=              # required when provider=gemini
 INCEPTIONLABS_API_KEY=       # required when provider=inception
-LLM_MODEL=                   # optional override; defaults per DEFAULT_MODELS
+GEMINI_MODEL=                # optional, default gemini-2.5-flash
+INCEPTION_MODEL=             # optional, default mercury-2
 ```
 
-`makeLlmClient(env)` resolution order:
+Resolution inside `makeLlmClient(env)`:
 
-1. `provider = (env.LLM_PROVIDER ?? "gemini").trim().toLowerCase()`.
-   Not in `{"gemini","inception"}` → throw
-   `unknown LLM_PROVIDER "<raw>" — expected "gemini" or "inception"`.
-2. `model = env.LLM_MODEL?.trim() || DEFAULT_MODELS[provider]` (empty string falls through to the
-   default, so a blank `LLM_MODEL=` line in `.env` is harmless).
-3. Read only the key that provider needs. Missing or blank → throw
-   `<VAR> required in .env when LLM_PROVIDER=<provider>`.
-4. Return the corresponding client.
+1. `const provider = (env.LLM_PROVIDER ?? "").trim().toLowerCase() || "gemini"`.
+   **`||`, not `??`** — a blank `LLM_PROVIDER=` line copied from `.env.example` must fall back to the
+   default. With `??` it yields `""`, which fails validation and exits 1 on all three entry points;
+   on the mini-PC that is a systemd restart loop, not a degraded run.
+2. Unknown value → throw ``unknown LLM_PROVIDER "<v>" — expected "gemini" or "inception"``, where
+   `<v>` is the **normalized** value **truncated to 32 chars**. Never echo the raw untruncated value:
+   a user who pastes an API key into the wrong variable would otherwise put it in journald.
+3. Model: `env.GEMINI_MODEL` / `env.INCEPTION_MODEL` per provider, `.trim()`, empty falls through to
+   `DEFAULT_MODELS[provider]`. **Per-provider, not a shared `LLM_MODEL`** — a shared variable means
+   an existing `.env` carrying `LLM_MODEL=gemini-2.5-pro` starts sending that model id to Inception
+   the moment §9's runbook is followed, failing every 15 minutes with an opaque `inception 404`.
+4. Key: for `inception`, `INCEPTIONLABS_API_KEY`, falling back to **`INCEPTION_API_KEY`** if unset
+   (the name the vendor docs use, so a new open-source user following those docs works); if both are
+   set, `INCEPTIONLABS_API_KEY` wins. Keys are `.trim()`-ed before use, so `KEY=" abc "` is a
+   malformed-key error at the API rather than a corrupt `Authorization` header.
+5. Blank/missing key → throw ``<VAR> required in .env when LLM_PROVIDER=<provider>``.
 
-Note the env var is `INCEPTIONLABS_API_KEY`, not the `INCEPTION_API_KEY` the vendor docs use — the
-user's `.env` already has the former set, and we pass the key explicitly rather than relying on
-ambient SDK pickup, so the name is ours to choose.
+Two constraints on the module:
 
-### 4.3 Mercury transport
+- **No module-level env reads.** All resolution happens inside `makeLlmClient` at call time.
+- **`llm.ts` must not `import "dotenv/config"`.** That import stays in the three entry points, where
+  it is already the first import, so ESM evaluation order guarantees it runs before any
+  `makeLlmClient()` call inside `main()`.
 
-Grounded on `https://docs.inceptionlabs.ai/api-reference/chat/create-a-chat-completion.md`:
+### 5.3 Mercury transport
 
 - `POST https://api.inceptionlabs.ai/v1/chat/completions`
-- `Authorization: Bearer <key>`, `Content-Type: application/json`
-- Body: `{ model, messages: [{ role: "user", content: prompt }], temperature: 0.5 }`
-- Response: `choices[0].message.content`
+- `Authorization: Bearer <key>`, `Content-Type: application/json`, `Accept: application/json`
+- Body: `{ model, messages: [{role:"user", content: prompt}], temperature: 0.5, response_format }`
+- `signal: AbortSignal.timeout(180_000)`
 
-`temperature: 0.5` is the API minimum (documented range 0.5–1.0, default 0.75) — as close to
-deterministic as the API allows, which is what a classifier wants.
+`temperature: 0.5` is the documented minimum (range 0.5–1.0, default 0.75) — as deterministic as the
+API allows. 180s, not 120s: probe 2 took 7.5s for 20 repos, and the timeout must tolerate a cold
+start plus a larger batch without tripping.
 
-`reasoning_effort` is deliberately not sent; the API default is `medium`. Dropping to `low` or
-`instant` is a cost/latency lever to pull after we have seen output quality, not a launch decision.
+`reasoning_effort` is not sent; the default is `medium`. Probe 2 shows 3075 reasoning tokens per
+20-repo call, so `low` is a real cost lever — but it is a tuning decision to make after quality is
+observed, not at integration time.
 
-`max_tokens` is not sent either; the API default of 16384 comfortably covers a 20-post batch
-response and leaving it unset means one less thing to keep in sync.
+`max_tokens` is not sent. Probe 2's completions were ~1700 tokens against a 16384 default. That
+headroom is only meaningful because of the truncation guard below.
 
-The request carries `signal: AbortSignal.timeout(120_000)`. The discover loop runs unattended every
-15 minutes on the mini-PC; a hung `fetch` with no timeout would wedge it indefinitely.
+Response handling, in order:
 
-Error handling:
+1. Read the body **once as text** (`await res.text()`), then `JSON.parse` it. Reading as `.json()`
+   makes the promised "throw with the truncated raw body" impossible and turns an HTML error page
+   from a proxy into a bare `SyntaxError` with the body already consumed.
+2. Non-2xx → `throw new Error("inception <status>: <body, first 300 chars>")`.
+3. `choices[0].finish_reason === "length"` → **throw**. A truncated array is cut mid-element and is
+   otherwise indistinguishable from a malformed response, which on the repo path means silent
+   fallback rows (§4). Truncation must be loud.
+4. `choices[0].message.content` missing, not a string, or **empty/whitespace-only** → throw with the
+   truncated raw body. Empty content would otherwise reach `JSON.parse` and fail as a shape error.
+5. The timeout rejection is caught and rethrown as
+   `inception request timed out after 180s (model=<model>)`. A bare
+   `DOMException [TimeoutError]: The operation was aborted due to timeout` surfaces through
+   `runOnce`'s catch as `fatal: The operation was aborted due to timeout` — at 2am on the appliance
+   that is indistinguishable from a Playwright abort.
 
-- non-2xx → `throw new Error("inception <status>: <body, first 300 chars>")`
-- `choices[0].message.content` missing or not a string → throw with the truncated raw body
-- the `AbortError` from the timeout propagates as-is
+The Gemini path keeps having **no** timeout. That asymmetry is deliberate: the Gemini SDK is the
+untouched default and adding a timeout to it is a separate change with its own risk.
 
-### 4.4 The JSON-array-root problem
+### 5.4 Structured output: `json_schema` with an array root
 
-Both prompts demand a **top-level JSON array** (`classify.ts:33`, and the repo equivalent). Gemini
-gets `responseMimeType: "application/json"`, which permits an array root.
+Mercury requests send:
 
-OpenAI-compatible `response_format: {"type": "json_object"}` cannot express an array root — it
-biases the model toward `{"results": [...]}`, which the existing `Array.isArray(parsed)` guard
-(`classify.ts:61`) rejects outright.
-
-Therefore: **do not send `response_format` on the Mercury path.** The prompt already says "Return
-ONLY a JSON array", and `stripFences()` already tolerates markdown fences.
-
-As a belt-and-braces measure, add an unwrap tolerance: if the parsed value is a non-array object
-whose values contain **exactly one** array, treat that array as the result. Zero or multiple arrays
-stays a failure. This is strictly more permissive, changes nothing for well-formed responses, and
-benefits the Gemini path too.
-
-There is no "shared parse path" to add it to. `stripFences()` is **duplicated verbatim** in
-`classify.ts:41` and `classify-repo.ts:77`, both private, and the two callers then diverge in a way
-that matters here:
-
-| | on non-array response |
-|---|---|
-| `classifyPosts` (`classify.ts:61`) | **throws** — the run fails loudly |
-| `classifyRepos` (`classify-repo.ts:114`) | `console.warn` + **returns an empty Map** — silent |
-
-So a wrapped `{"results":[...]}` would surface as a hard error on the post path but as *silently
-zero classified repos* on the discover path, which is the unattended 15-minute loop. That asymmetry
-makes the tolerance more important, not less.
-
-Introduce **`src/parse-json.ts`** with a single export:
-
-```ts
-export function parseJsonArray(raw: string): unknown[] | null
+```jsonc
+response_format: {
+    type: "json_schema",
+    json_schema: { name: "<Name>", strict: true, schema: { type: "array", items: { /* ... */ } } }
+}
 ```
 
-It strips fences, parses, returns the array, unwraps the single-array-object case, and returns
-`null` on anything else. Both callers use it and **keep their existing divergent error behaviour** —
-`classifyPosts` throws on `null`, `classifyRepos` warns and returns an empty Map. Deduplicating
-`stripFences` is a side benefit; changing either failure mode is out of scope.
+Verified working (§3, probe 2 mode B). This is chosen over the two alternatives:
 
-This is the one behavioural risk in the change and unit tests cannot settle it — it needs a live
-call against Mercury before the branch is called done (§6.3).
+- **No `response_format`** — leaves shape to prompt adherence, and probe 2 showed the model adding
+  markdown fences on the repo prompt. Prose framing would defeat `stripFences`.
+- **`json_object`** — cannot express an array root, so it wraps (`{"result":…}` / `{"results":…}`),
+  breaking the existing `Array.isArray` guard, and probe 1 measured it as materially more expensive.
 
-### 4.5 Call-site changes
+The array root means the *existing* parsers keep working unchanged, and the item schema makes the
+taxonomy enums unforgeable rather than defensively coerced.
+
+Two schemas are needed, colocated with the prompts that they describe:
+
+- `classify.ts` — items `{id: string, matched: boolean, reasoning: string}`.
+- `classify-repo.ts` — items mirroring `RawClassification`, with `domain`, `repo_type`,
+  `platforms[]`, and `targets[]` carrying `enum` drawn **from `schema.ts`**, which is already the
+  single source of truth. `subdomain` stays a plain string (it is domain-dependent and cannot be
+  expressed as a flat enum). All properties `required`, `additionalProperties: false`.
+
+The `schema` parameter on `LlmClient.classify` is **optional and advisory**. The Gemini client
+ignores it and keeps `generationConfig: { responseMimeType: "application/json" }` exactly as today —
+constraining Gemini too is out of scope, and the default provider's behaviour must not change in
+the same commit that introduces a new one.
+
+### 5.5 `src/parse-json.ts` — defence in depth
+
+Even with a schema contract, the parse path is hardened, because the schema is enforced by a vendor
+we have one day of experience with and because it is shared with the unconstrained Gemini path.
+
+```ts
+export type ParsedArray =
+    | { ok: true; value: unknown[] }
+    | { ok: false; reason: "parse" | "shape"; raw: string }
+
+export function parseJsonArray(raw: string): ParsedArray
+```
+
+A discriminated result, not `unknown[] | null`. `null` would collapse `classifier returned non-JSON`
+and `classifier response is not an array` into one message — exactly the distinction needed while
+validating a new provider — and the existing bare `.rejects.toThrow()` in `classify.test.ts:55-58`
+would not catch the regression.
+
+Extraction order:
+
+1. Try `JSON.parse` on the trimmed string.
+2. Else, extract the **first fenced code block anywhere** in the string (not only at position 0) and
+   parse that. Handles `Here is the JSON:\n```json\n[...]\n``` `.
+3. Else, slice from the first `[` to the last `]` and parse that.
+4. If the result is an array → `{ok: true}`.
+5. If it is a non-array object, unwrap **only** when: the key is in the allowlist
+   `["results","result","data","items","classifications"]`, its value is an array, and either the
+   array is empty or its first element is a non-null object.
+6. Otherwise `{ok:false, reason:"shape"}`; unparseable input is `reason:"parse"`.
+
+The allowlist plus the element-type check exist because "the object's only array value" is not a
+safe signal. A single-item batch answered as a bare object —
+`{"idx":0,"description":"…","domain":"Other","platforms":["Web"]}` with `targets` omitted — has
+exactly one array value, and unwrapping yields `["Web"]`. On the repo path
+`classify-repo.ts:124`'s `typeof item.idx !== "number"` guard then drops it to an empty Map,
+silently. On the post path it produces `classifier missing result for post id 1`, an error naming
+the wrong problem.
+
+An **empty array is a success**, not a falsy failure — implementations that test truthiness instead
+of `ok` will regress here.
+
+Both callers keep their current divergent behaviour: `classifyPosts` throws (with `reason` selecting
+which of its two existing messages), `classifyRepos` warns and returns an empty Map. Callers add
+per-item guards rather than blind-casting `unknown[]`; `classifyRepos` already has one at line 124,
+`classifyPosts` needs one for `id`.
+
+### 5.6 Stop silent catalog poisoning
+
+In `discover-repos.ts`, before the CSV append:
+
+```ts
+if (forClassifier.length > 0 && classMap.size === 0) {
+    logger.error("classify", `classifier returned 0/${forClassifier.length} entries; skipping CSV write`)
+    return 1
+}
+```
+
+Total classification failure now writes nothing. The resolved repos are not yet in the CSV, so the
+next 15-minute run simply re-resolves and re-classifies them — nothing is lost, and the alternative
+is permanent `Other`/`Other`/`Library` rows in the published catalog that no later run revisits.
+
+The existing partial-failure warning at line 215 is left as-is: a partial result still means most
+rows are correct, and dropping the whole batch for one missing entry would be worse.
+
+`discover-repos.ts` also gains `BATCH_SIZE = 20` chunking for `classifyRepos`, matching
+`reclassify.ts`. Today it sends every resolved repo in one call. The `chunked` helper in
+`reclassify.ts` is private; extract it to a shared module and use it in both. This is a deliberate
+scope addition: combined with the `finish_reason` guard it removes truncation as a corruption route,
+and it bounds latency per call.
+
+Post classification (`classifyPosts`, line 115) stays unchunked — it fails loudly, so a truncated
+response cannot corrupt anything.
+
+### 5.7 Call-site migration
 
 Each entry point replaces its `GEMINI_API_KEY` block with:
 
 ```ts
 let client: LlmClient
 try {
-    client = makeLlmClient()
+    client = makeLlmClient(process.env)
 } catch (e) {
     logger.error("config", (e as Error).message)
     return 1
 }
+logger.info(`classifier: ${client.provider} (${client.model})`)
 ```
 
-`discover-repos.ts` additionally changes `RunContext.geminiKey: string` to `RunContext.llm:
-LlmClient`, built once in `main()` instead of on every `runOnce()` iteration. The clients are
-stateless, so reuse across loop iterations is safe.
+`discover-repos.ts`: `RunContext.geminiKey: string` → `RunContext.llm: LlmClient`, built once in
+`main()` rather than per `runOnce()` iteration (clients are stateless). `main.ts`: client
+construction moves out of the browser `try` so a bad `.env` fails before Chrome is touched.
 
-`main.ts` currently builds its client at line 117, inside the browser `try` block; it moves up to
-sit with the other config validation so a bad `.env` fails before Chrome is touched.
+Two mechanical items: the stale comment `// 6. Classify with Gemini (multi-facet)`
+(`discover-repos.ts:203`), and — because `tsconfig.json` sets neither `noUnusedLocals` nor
+`noUnusedParameters` — a manual check that no orphaned `geminiKey` survives in the `RunContext` type
+or `runOnce`'s destructure. `npm run typecheck` will not catch it.
 
-## 5. Files touched
+## 6. Files touched
 
 | File | Change |
 |---|---|
 | `src/llm.ts` | **new** — interface, both clients, factory |
-| `src/parse-json.ts` | **new** — `parseJsonArray`, replacing both private `stripFences` copies |
-| `src/classify.ts` | remove transport; import `LlmClient`; use `parseJsonArray`, still throws on `null` |
-| `src/classify-repo.ts` | type rename; use `parseJsonArray`, still warns + empty Map on `null` |
-| `src/main.ts` | use `makeLlmClient()`, move validation before browser connect |
-| `src/discover-repos.ts` | use `makeLlmClient()`; `RunContext.geminiKey` → `RunContext.llm` |
-| `src/reclassify.ts` | use `makeLlmClient()` |
+| `src/parse-json.ts` | **new** — `parseJsonArray`, replacing both `stripFences` copies |
+| `src/chunk.ts` | **new** — `chunked` helper extracted from `reclassify.ts` |
+| `src/classify.ts` | drop transport; item schema; `parseJsonArray`; still throws |
+| `src/classify-repo.ts` | type rename; item schema from `schema.ts`; `parseJsonArray`; still warns + empty Map |
+| `src/main.ts` | `makeLlmClient`; validation before browser connect |
+| `src/discover-repos.ts` | `makeLlmClient`; `RunContext.llm`; zero-result guard; batch chunking; stale comment |
+| `src/reclassify.ts` | `makeLlmClient`; import shared `chunked` |
 | `src/tests/llm.test.ts` | **new** |
 | `src/tests/parse-json.test.ts` | **new** |
-| `src/tests/classify.test.ts`, `src/tests/classify-repo.test.ts` | type rename; unwrap cases |
-| `.env.example` | add `LLM_PROVIDER`, `INCEPTIONLABS_API_KEY`, `LLM_MODEL` |
-| `README.md`, `CLAUDE.md` | env tables + "Gemini 2.5 Flash" prose |
+| `src/tests/classify.test.ts`, `src/tests/classify-repo.test.ts` | type rename; failure-mode + unwrap cases |
+| `docs/inceptionlabs-chat-completions.md` | **new** — mirrored vendor reference (§8, N9) |
+| `.env.example`, `README.md`, `CLAUDE.md` | config + prose |
+| `package.json` | add `"engines": {"node": ">=18"}` |
 
-## 6. Testing
+## 7. Testing
 
-### 6.1 New `src/tests/llm.test.ts`
+### 7.1 `src/tests/llm.test.ts` (new)
 
-No network. `globalThis.fetch` is replaced with a `vi.fn()` and restored in `afterEach`.
+No network. `globalThis.fetch` stubbed with `vi.fn()`, restored in `afterEach`. **Every case passes
+an explicit `env` object literal** — never `process.env`, never `vi.stubEnv`, never mutation — so
+the suite is identical on the maintainer's laptop and on the mini-PC whose `.env` will eventually
+say `LLM_PROVIDER=inception`.
 
-Factory:
-- unset `LLM_PROVIDER` → Gemini client
-- `LLM_PROVIDER=inception` → Mercury client
-- case/whitespace insensitivity (`" Inception "`)
-- unknown value → throws naming the bad value
-- provider selected but its key missing or blank → throws naming that key and provider
-- the *other* provider's key being absent is not an error
-- `LLM_MODEL` override reaches the request; blank `LLM_MODEL` falls back to the default
+Factory, asserted via `client.provider` / `client.model`:
+- `{}` → `provider === "gemini"`, default model
+- `{LLM_PROVIDER:"inception"}` → `provider === "inception"`, `model === "mercury-2"`
+- **`{LLM_PROVIDER:""}` → gemini** (the B1 regression guard)
+- `" Inception "` → normalized
+- unknown → throws, message contains the value, truncated to 32 chars
+- selected provider's key missing/blank → throws naming that key and provider
+- the other provider's key being absent is not an error
+- `GEMINI_MODEL` / `INCEPTION_MODEL` respected; blank falls back; `GEMINI_MODEL` has no effect when
+  provider is inception
+- `INCEPTION_API_KEY` fallback works; `INCEPTIONLABS_API_KEY` wins when both set
+- keys are trimmed
 
-Mercury client:
-- request asserts: URL, `Authorization: Bearer`, method, `model`, single user message carrying the
-  prompt, `temperature: 0.5`, and that no `response_format` is present
-- returns `choices[0].message.content`
-- 401 and 500 → throws including the status
-- `{}` / `{choices:[]}` / non-string content → throws
+Mercury client: URL, `Authorization: Bearer`, method, headers, `model`, single user message,
+`temperature: 0.5`, and `response_format.json_schema.schema.type === "array"` when a schema is
+passed; returns `choices[0].message.content`; throws on 401/500 with the status; throws on
+`finish_reason: "length"`; throws on `{}`, `{choices:[]}`, non-string content, and `""` content;
+timeout rejection is rewrapped with provider and model in the message.
 
-### 6.2 Existing tests
+Gemini client: `vi.mock("@google/generative-ai")` asserting `getGenerativeModel` receives the
+resolved model id **and** `generationConfig: { responseMimeType: "application/json" }`. Nothing else
+pins that config surviving the relocation of `makeGeminiClient`, and silently dropping it degrades
+the default provider.
 
-`classify.test.ts` and `classify-repo.test.ts` need the `GeminiClient` → `LlmClient` import rename;
-their mocks are already the right shape. Add one case each proving the divergent failure modes are
-**preserved** — `classifyPosts` throws on an unusable response, `classifyRepos` returns an empty Map
-— plus one `{"results":[...]}` case each showing the unwrap now succeeds end to end.
+### 7.2 `src/tests/parse-json.test.ts` (new)
 
-New `src/tests/parse-json.test.ts` covers `parseJsonArray` directly: bare array; fenced array
-(with and without the `json` tag); `{"results":[...]}` unwrap; object with two arrays → `null`;
-object with no array → `null`; malformed JSON → `null`; empty array is returned, not treated as
-falsy (a real regression risk if the implementation tests truthiness instead of `null`).
+Bare array; fenced array with and without the `json` tag; fence preceded by prose; trailing prose
+after the fence; `{"results":[…]}` unwrapped; `{"idx":0,…,"platforms":["Web"]}` **not** unwrapped
+(B4); object with a non-allowlisted single array key not unwrapped; object with no array →
+`reason:"shape"`; malformed → `reason:"parse"`; `[]` → `{ok:true, value:[]}`.
 
-### 6.3 Live smoke test (required before merge)
+### 7.3 Existing tests
 
-`npm test` and `npm run typecheck` must pass, and a real Mercury call must be made — a scratchpad
-script that runs the actual post-classification prompt against 2–3 sample posts with
-`LLM_PROVIDER=inception`, to confirm the array-root assumption in §4.4 holds. If Mercury reliably
-wraps the array despite the prompt, the unwrap tolerance is what saves us, and that must be
-observed rather than assumed.
+Type rename, plus one case each proving the divergent failure modes are **preserved** —
+`classifyPosts` throws, `classifyRepos` returns an empty Map — and one case each showing a fenced
+response now parses end to end.
 
-## 7. Risks
+### 7.4 Live gate before merge
 
-- **Array-root behaviour** (§4.4) — mitigated by the unwrap tolerance, confirmed only by §6.3.
-- **Rate limits.** Free-tier limits exist and no retry/backoff is being added, so a 429 fails a
-  discover run the same way a Gemini error does today. Out of scope, but worth a follow-up issue
-  since the mini-PC loop is unattended.
-- **Classification drift.** Mercury may classify differently from Gemini, which would show up as
-  taxonomy inconsistency in `data/github-repos.csv` across rows added before and after a switch.
-  Not blocking — `npm run reclassify` exists precisely to re-run the whole CSV under one model.
+`npm test` and `npm run typecheck` pass, plus a recorded live run:
 
-## 8. Deployment
+- **Both** prompts, not just posts. The repo prompt is the one that fails silently, carries the full
+  taxonomy, and produces nested arrays that interact with §5.5.
+- Repo batch of **20** (the `BATCH_SIZE`), posts batch of 10.
+- **3 consecutive runs each.** Batch classification is all-or-nothing per call, so 2-of-3 is a
+  failure, not a pass.
+- Pass criterion: every `idx`/`id` returned, `finish_reason: "stop"`, `Array.isArray` true before any
+  unwrap fires, and all `domain`/`repo_type` values inside the `schema.ts` enums.
+- Results appended to this spec.
 
-Default stays Gemini, so the LilBeast mini-PC (discover loop every 15 min, daily 10:00 ET publish)
-and every existing clone keep working after a `git pull` with no `.env` edit. Switching that host
-over is: add `LLM_PROVIDER=inception` and `INCEPTIONLABS_API_KEY` to `.env`, then restart the user
-services. This is noted in the README.
+§3 is the first execution of this gate (1 run of each, before chunking existed) and it passed.
+
+## 8. Risks and rejected scope
+
+- **Rate limits.** No retry/backoff is being added, so a 429 fails a run the way a Gemini error does
+  today. Out of scope; worth a follow-up issue given the loop is unattended.
+- **Classification drift.** Mercury classifies differently from Gemini — and, per §3, differently
+  from itself run to run. Rows added before and after a switch will not be perfectly consistent.
+  **There is no existing remedy for this.** An earlier draft claimed `npm run reclassify` could
+  re-run the catalog under one model; that is false. `src/reclassify.ts` is a one-shot legacy
+  7-column→v2 migration: it reads a `category` column that no longer exists, hard-fails at
+  `copyFile(..., COPYFILE_EXCL)` once `data/github-repos.legacy.csv` exists, and writes
+  `github-repos.v2.csv` for a manual `mv`. `CLAUDE.md` describes it misleadingly as "reclassify
+  existing repos with updated prompts". Fixing it is out of scope here; the `CLAUDE.md` line gets a
+  one-word correction and a real reclassifier is a follow-up.
+- **Vendor doc drift.** §5.3's constants come from a URL. `docs/inceptionlabs-chat-completions.md`
+  mirrors the reference page into the repo so the spec is auditable later.
+- **Gemini has no timeout** (§5.3), deliberately.
+
+## 9. Deployment
+
+Default stays Gemini, so LilBeast (discover loop every 15 min, daily 10:00 ET publish) and every
+existing clone keep working after a `git pull` with no `.env` edit.
+
+Switching that host: add `LLM_PROVIDER=inception` and `INCEPTIONLABS_API_KEY` to `.env`, **and
+remove any `LLM_MODEL` line** left from an older revision of this design, then restart the user
+services.
+
+One caveat for the runbook: `dotenv` never overwrites an already-set `process.env` variable, so if a
+systemd unit ever gains `Environment=LLM_PROVIDER=…` it silently wins over `.env`. `dotenv` also
+resolves `.env` from `process.cwd()`, which works today only because the units' `WorkingDirectory`
+is the repo root. Pick one mechanism — `.env` — and say so in the README.
