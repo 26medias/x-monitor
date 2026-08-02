@@ -46,13 +46,18 @@ The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Pr
 - `classify.ts` — Provider-agnostic prompt building and parsing; transport lives in `llm.ts`
 - `llm.ts` — Provider transport: `LlmClient` interface, Gemini and Inception clients, and `makeLlmClient(env)` which picks one from `LLM_PROVIDER`
 - `parse-json.ts` — Coerces an LLM response into a JSON array, tolerating fences and prose
-- `classify-repo.ts` — Separate Gemini prompt for repo classification using the taxonomy in `schema.ts`
+- `classify-repo.ts` — Separate prompt for repo classification using the taxonomy in `schema.ts`; also owns `classifyReposBatched` (chunks at `REPO_BATCH_SIZE`, renumbers each batch 0..k-1 and maps results back, returns `null` to mean "abort, write nothing")
 - `resolve-links.ts` — Follows short-link redirects and calls `api.github.com/repos/:owner/:repo`
 - `storage.ts` — JSON file I/O and date helpers; `csv.ts` — CSV read/write for `data/github-repos.csv`
-- `schema.ts` — Single source of truth for `Domain`, `RepoType`, `Platform`, `Target` enums used in Gemini prompts and TypeScript types
+- `schema.ts` — Single source of truth for `Domain`, `RepoType`, `Platform`, `Target` enums used in the classifier prompts, the Inception JSON schema, and TypeScript types
 - `auth.ts` — Validates that the current browser page is a logged-in X session; `login.ts` — interactive login flow that saves cookies
 
 **Data flow note:** `dom-extract.ts` is serialised and injected into the browser page via `page.evaluate()`; it must not import any Node.js modules.
+
+**Classifier invariants** — these are load-bearing and easy to break:
+- `classifyPosts` **throws** on an unusable response; `classifyRepos` **warns and returns an empty Map**, never throws. `classifyReposBatched` turns that empty Map into an abort so `discover-repos.ts` writes nothing rather than persisting `Other`/`Other`/`Library` fallback rows — which `loadExistingUrls` would then treat as tracked forever.
+- `parseJsonArray` type-checks only the array's **first** element, so callers must guard each element before use.
+- Adding a provider means implementing `LlmClient` in `llm.ts` and nothing else; prompts and parsing are provider-agnostic.
 
 ## Environment variables
 

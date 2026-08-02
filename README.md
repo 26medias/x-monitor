@@ -7,7 +7,7 @@ It powers two living catalogs of **3,400+ AI & agent repositories**:
 [![Live site](https://img.shields.io/badge/live-gh--ai.leap--forward.ca-ff4088)](https://gh-ai.leap-forward.ca/)
 [![Awesome list](https://img.shields.io/badge/GitHub-awesome--ai--repos-blue)](https://github.com/26medias/awesome-ai-repos)
 [![Built with](https://img.shields.io/badge/TypeScript-Playwright-3178c6)](#tech-stack)
-[![Classified by](https://img.shields.io/badge/Gemini-2.5%20Flash-8e75ff)](#how-it-works)
+[![Classified by](https://img.shields.io/badge/Gemini%202.5%20Flash-or%20Mercury%202-8e75ff)](#how-it-works)
 
 - 🌐 **Interactive site** — [gh-ai.leap-forward.ca](https://gh-ai.leap-forward.ca/) — filter, search, and explore by domain, type, language, and target tool.
 - 📚 **Awesome list** — [github.com/26medias/awesome-ai-repos](https://github.com/26medias/awesome-ai-repos) — a cross-linked Markdown catalog, auto-generated from the same data.
@@ -19,7 +19,7 @@ It powers two living catalogs of **3,400+ AI & agent repositories**:
 Most "awesome AI" lists are hand-curated, go stale in a month, and bury the gems. This is the opposite: a self-updating pipeline that mines the signal straight from where it breaks.
 
 - **Scrapes your X feed** through a real Chrome session (no fragile API keys, no rate-limit roulette), with human-like scrolling and typing so it behaves like a person, not a bot.
-- **Classifies every post** with Gemini to keep only what's actually about AI.
+- **Classifies every post** with an LLM — Google Gemini 2.5 Flash or InceptionLabs Mercury 2, your choice — to keep only what's actually about AI.
 - **Follows the links**, resolves shortened URLs, hits the GitHub API, and pulls real metadata (stars, language, description).
 - **Categorizes each repo** into a rich taxonomy — **19 domains**, **125 subdomains**, **16 types**, plus platform and target-tool tags — and filters to repos with real traction.
 - **Publishes** the result two ways: a static interactive website and a fully cross-linked GitHub "awesome list" — both regenerated from one CSV, with **zero LLM tokens spent at publish time**.
@@ -27,7 +27,7 @@ Most "awesome AI" lists are hand-curated, go stale in a month, and bury the gems
 ## How it works
 
 ```
-X feed  ──▶  classify (Gemini)  ──▶  follow links  ──▶  resolve → GitHub API
+X feed  ──▶  classify (LLM)  ──▶  follow links  ──▶  resolve → GitHub API
   │                                                            │
   │                                                            ▼
   │                                              classify repo (domain / subdomain /
@@ -113,9 +113,14 @@ Same scrape-and-classify front end, but instead of chasing links it saves each m
 npm run scrape -- --subject AI --max-posts 10 --top-comments 20
 ```
 
-### `npm run reclassify` — re-run classification on the existing CSV
+### `npm run reclassify` — one-shot legacy CSV migration
 
-Re-classifies every repo already in the CSV with the current Gemini prompts/taxonomy — useful after you tweak `schema.ts`. No re-scraping.
+⚠️ **Not a general re-classifier.** This is a single-use migration from the original 7-column CSV
+schema to the current one: it expects a legacy `category` column that no longer exists, refuses to
+run once `data/github-repos.legacy.csv` is present, and writes `data/github-repos.v2.csv` for you to
+move into place by hand. It is kept for historical reference. Re-running classification over an
+existing catalog — after editing `schema.ts`, or after switching providers — is **not currently
+supported**.
 
 ### Develop
 
@@ -136,7 +141,7 @@ The single source of truth. 13 columns:
 | `repo_url` | Full GitHub URL |
 | `stars` | Star count at discovery time |
 | `postid` | ID of the X post the link came from |
-| `description` | Gemini-generated summary of what the repo does |
+| `description` | LLM-generated summary of what the repo does |
 | `domain` | Top-level category (one of 19 — e.g. `Code`, `Video`, `Security`) |
 | `subdomain` | Focused sub-category (one of 125 — e.g. `CLI Coding Agent`, `RAG`) |
 | `repo_type` | Shape of the project (one of 16 — e.g. `Agent Framework`, `MCP Server`) |
@@ -164,6 +169,26 @@ Configure the provider through `.env` only. `dotenv` never overwrites a variable
 set in the environment, so a `systemd` `Environment=` line would silently win over `.env`; and it
 resolves `.env` relative to the working directory, so services must run with the repo root as their
 `WorkingDirectory`.
+
+### Choosing a provider
+
+Both are supported first-class and produce the same CSV. Measured on this project's own prompts
+(2026-08-02, 40 repos in two batches of 20):
+
+| | Gemini 2.5 Flash | Mercury 2 |
+|---|---|---|
+| `LLM_PROVIDER` | `gemini` (default) | `inception` |
+| Repo batch of 20 | 26–31 s | 5.5–8.2 s |
+| Feed of 10 posts | ~8.5 s | ~1.7 s |
+| Price (in / out per 1M) | free tier available | $0.25 / $0.75 |
+| Structured output | `responseMimeType: application/json` | `json_schema`, array root, enums enforced |
+
+Mercury is the faster of the two by roughly 4–5× on the repo prompt. Gemini remains the default so
+that existing checkouts keep working untouched.
+
+One caveat before switching a populated catalog: the two models classify slightly differently, so
+rows added before and after a switch will not be perfectly consistent — and there is currently no
+supported way to re-classify an existing CSV (see `npm run reclassify` above).
 
 ## Project structure
 
@@ -211,7 +236,7 @@ To refresh the GitHub awesome list, run `npm run build:awesome` and push `../awe
 
 - **TypeScript** (ESM, run directly with `tsx`)
 - **Playwright** over the Chrome DevTools Protocol — drives a real, logged-in browser
-- **Gemini 2.5 Flash** — post and repo classification
+- **Gemini 2.5 Flash** *or* **InceptionLabs Mercury 2** — post and repo classification, switchable via `LLM_PROVIDER`
 - **Vitest** — tests
 - **Google Cloud Storage** — static hosting
 
