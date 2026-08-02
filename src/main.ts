@@ -4,7 +4,8 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { authenticate } from "./auth.ts"
 import { connectBrowser, delay } from "./browser.ts"
-import { classifyPosts, makeGeminiClient } from "./classify.ts"
+import { classifyPosts } from "./classify.ts"
+import { makeLlmClient, type LlmClient } from "./llm.ts"
 import {
     commentMediaName,
     downloadMedia,
@@ -85,11 +86,14 @@ async function main(): Promise<number> {
     const logger = new Logger()
     const date = todayDate()
 
-    const geminiKey = process.env.GEMINI_API_KEY
-    if (!geminiKey) {
-        logger.error("config", "GEMINI_API_KEY required in .env")
+    let client: LlmClient
+    try {
+        client = makeLlmClient(process.env)
+    } catch (e) {
+        logger.error("config", (e as Error).message)
         return 1
     }
+    logger.info(`classifier: ${client.provider} (${client.model})`)
 
     const cdpUrl = process.env.CDP_URL ?? "http://localhost:9222"
     let launched
@@ -114,7 +118,6 @@ async function main(): Promise<number> {
         scanned = feedPosts.length
         logger.info(`scanned ${scanned} posts`)
 
-        const client = makeGeminiClient(geminiKey)
         logger.info(`classifying against subject "${opts.subject}"`)
         const classifications = await classifyPosts(feedPosts, opts.subject, client)
         for (const p of feedPosts) {
