@@ -255,12 +255,23 @@ Even with a schema contract, the parse path is hardened, because the schema is e
 we have one day of experience with and because it is shared with the unconstrained Gemini path.
 
 ```ts
+export type ParseVia = "direct" | "fence" | "slice" | "unwrap"
+
 export type ParsedArray =
-    | { ok: true; value: unknown[] }
+    | { ok: true; value: unknown[]; via: ParseVia }
     | { ok: false; reason: "parse" | "shape"; raw: string }
 
 export function parseJsonArray(raw: string): ParsedArray
 ```
+
+`via` records which recovery step succeeded. Callers log a warning whenever it is not `"direct"`:
+that is the cheapest available early warning for the day the structured-output contract stops
+holding, and it makes the live gate's "the response was already a bare array" criterion observable
+rather than a matter of inspection.
+
+Only the array's **first** element is type-checked, so callers must guard each element before use —
+otherwise a `null` element reaches `item.idx` and throws a raw `TypeError` out of `classifyRepos`,
+breaking its never-throws contract.
 
 A discriminated result, not `unknown[] | null`. `null` would collapse `classifier returned non-JSON`
 and `classifier response is not an array` into one message — exactly the distinction needed while
@@ -304,28 +315,43 @@ per-item guards rather than blind-casting `unknown[]`; `classifyRepos` already h
 
 ### 5.6 Stop silent catalog poisoning
 
-In `discover-repos.ts`, before the CSV append:
+Batching and the abort rule live in one exported, testable function in `classify-repo.ts`:
 
 ```ts
-if (forClassifier.length > 0 && classMap.size === 0) {
-    logger.error("classify", `classifier returned 0/${forClassifier.length} entries; skipping CSV write`)
-    return 1
-}
+export async function classifyReposBatched(
+    repos: RepoForClassification[], client: LlmClient, logger: BatchLogger,
+): Promise<Map<number, RepoClassification> | null>   // null = abort, write nothing
 ```
+
+not as a loop inside `runOnce` — a 170-line browser-I/O function cannot be tested, and this is the
+code that decides whether a bad response reaches the published CSV.
+
+It enforces three rules:
+
+1. **Each batch is renumbered 0..k-1 and mapped back by offset.** `forClassifier` carries a *global*
+   `idx`, so a second batch would arrive labelled 20–39; a model that renumbers from 0 would then
+   overwrite batch 1's correct rows via `classMap.set`. Renumbering also keeps every prompt
+   identical in shape to what §3 probed.
+2. **Out-of-range indices are dropped**, so renumbering can only ever cause a visible short count.
+3. **Any batch returning an empty Map aborts the run** (`null` → caller returns 1). A global
+   `size === 0` check is not sufficient once there is more than one call: 40 repos where only the
+   second batch fails still leaves `size === 20`, and those 20 rows get written as permanent
+   fallbacks.
 
 Total classification failure now writes nothing. The resolved repos are not yet in the CSV, so the
 next 15-minute run simply re-resolves and re-classifies them — nothing is lost, and the alternative
 is permanent `Other`/`Other`/`Library` rows in the published catalog that no later run revisits.
 
-The existing partial-failure warning at line 215 is left as-is: a partial result still means most
-rows are correct, and dropping the whole batch for one missing entry would be worse.
+A *partial* result is still written, with the existing short-count warning (which moves from
+`discover-repos.ts:215` into `classifyReposBatched`): most rows are correct, and discarding the
+whole run over one missing entry would be worse than the fallbacks for that row.
 
-`discover-repos.ts` also gains `REPO_BATCH_SIZE = 20` chunking for `classifyRepos`, matching
-`reclassify.ts`'s `BATCH_SIZE`. Today it sends every resolved repo in one call. This is a deliberate
-scope addition: combined with the `finish_reason` guard it removes truncation as a corruption route,
-and it bounds latency per call. It is a local accumulate-into-a-Map loop, not a shared helper —
-`reclassify.ts`'s private `chunked()` returns `Promise<U[]>`, which fits this use badly, and one
-four-line loop is clearer than generalising for two callers.
+Batching at 20 is itself a deliberate scope addition — today `discover-repos.ts` sends every resolved
+repo in one call. Combined with the `finish_reason` guard it removes truncation as a corruption
+route, and it bounds latency per call. Only the *constant* is shared: `REPO_BATCH_SIZE` is exported
+from `classify-repo.ts` and imported by `reclassify.ts` in place of its local `BATCH_SIZE`, so the
+two cannot drift. The `chunked()` helper itself is not shared — its `Promise<U[]>` signature fits
+accumulate-into-a-Map badly.
 
 Post classification (`classifyPosts`, line 115) stays unchunked — it fails loudly, so a truncated
 response cannot corrupt anything.
@@ -407,10 +433,15 @@ the default provider.
 
 ### 7.2 `src/tests/parse-json.test.ts` (new)
 
-Bare array; fenced array with and without the `json` tag; fence preceded by prose; trailing prose
-after the fence; `{"results":[…]}` unwrapped; `{"idx":0,…,"platforms":["Web"]}` **not** unwrapped
-(B4); object with a non-allowlisted single array key not unwrapped; object with no array →
-`reason:"shape"`; malformed → `reason:"parse"`; `[]` → `{ok:true, value:[]}`.
+Bare array; fenced array with and without the `json` tag; uppercase fence tag; fence preceded by
+prose; trailing prose after the fence; prose containing a stray `[` before the real payload;
+`{"results":[…]}` unwrapped; `{"idx":0,…,"platforms":["Web"]}` **not** unwrapped (B4); array whose
+head is a string or an array → `reason:"shape"`; object with no array → `reason:"shape"`; malformed
+→ `reason:"parse"`; `[]` → `{ok:true, value:[]}`.
+
+Note there is deliberately **no** "non-allowlisted wrapper key is rejected" case. Rule 4 above means
+the bracket slice can recover `{"repos":[{…}]}`, and that is the intended behaviour — the
+array-of-objects check, not the key name, is what makes it safe.
 
 ### 7.3 Existing tests
 
