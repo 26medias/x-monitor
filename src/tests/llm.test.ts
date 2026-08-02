@@ -134,6 +134,14 @@ describe("gemini client construction", () => {
             generationConfig: { responseMimeType: "application/json" },
         })
     })
+
+    it("actually round-trips a response through classify()", async () => {
+        // The default provider's transport had no behavioural coverage at all —
+        // only the constructor arguments were asserted.
+        const client = makeLlmClient({ ...GEM })
+        await expect(client.classify("P")).resolves.toBe("[]")
+        expect(client.provider).toBe("gemini")
+    })
 })
 
 describe("inception client", () => {
@@ -150,6 +158,32 @@ describe("inception client", () => {
         expect(body.messages).toEqual([{ role: "user", content: "PROMPT" }])
         expect(body.temperature).toBe(0.5)
         expect(body.response_format).toBeUndefined()
+        expect(init.headers["content-type"]).toBe("application/json")
+        expect(init.headers.accept).toBe("application/json")
+    })
+
+    it("arms an abort signal on every request", async () => {
+        // Without this, deleting `signal: AbortSignal.timeout(...)` leaves the
+        // whole suite green — the timeout test synthesizes its own error.
+        fetchMock.mockResolvedValue(reply("[]"))
+        await makeInceptionClient("k", "mercury-2").classify("P")
+        expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal)
+    })
+
+    it("rewraps a timeout that fires while the body is streaming", async () => {
+        const err = new Error("The operation was aborted due to timeout")
+        err.name = "TimeoutError"
+        fetchMock.mockResolvedValue({
+            ok: true,
+            status: 200,
+            text: () => Promise.reject(err),
+        })
+        await expect(makeInceptionClient("k", "mercury-2").classify("P")).rejects.toThrow(/timed out.*reading the response/)
+    })
+
+    it("rewraps a plain network failure", async () => {
+        fetchMock.mockRejectedValue(new TypeError("fetch failed"))
+        await expect(makeInceptionClient("k", "mercury-2").classify("P")).rejects.toThrow(/inception request failed.*mercury-2/)
     })
 
     it("sends an array-rooted json_schema when one is supplied", async () => {

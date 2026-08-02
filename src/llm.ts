@@ -88,8 +88,21 @@ export function makeInceptionClient(apiKey: string, model: string): LlmClient {
             }
 
             // Read once as text: a proxy can return HTML with a 200, and the
-            // error messages below need the raw body.
-            const text = await res.text()
+            // error messages below need the raw body. The timeout can also fire
+            // while the body is still streaming, so this needs the same rewrap
+            // as the fetch itself — otherwise it escapes as a bare DOMException.
+            let text: string
+            try {
+                text = await res.text()
+            } catch (e) {
+                const err = e as Error
+                if (err.name === "TimeoutError" || err.name === "AbortError") {
+                    throw new Error(
+                        `inception request timed out after ${INCEPTION_TIMEOUT_MS / 1000}s while reading the response (model=${model})`,
+                    )
+                }
+                throw new Error(`inception failed reading the response (model=${model}): ${err.message}`)
+            }
             if (!res.ok) throw new Error(`inception ${res.status}: ${text.slice(0, 300)}`)
 
             let body: unknown

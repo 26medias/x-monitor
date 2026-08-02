@@ -49,6 +49,58 @@ describe("classifyReposBatched", () => {
         expect(client.classify).toHaveBeenCalledTimes(2)
     })
 
+    it("renumbers each batch 0..k-1 before sending it", async () => {
+        // The mutation this catches: dropping `batch.map((r, i) => ({...r, idx: i}))`.
+        // A mock that always answers 0..k-1 cannot see the difference, so assert
+        // on the PROMPT the code actually built.
+        const client = localNumbering()
+        await classifyReposBatched(mkRepos(25), client, mkLogger())
+        const prompts = (client.classify as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0] as string)
+        expect(prompts).toHaveLength(2)
+        expect(prompts[1]).toContain('"idx": 0')
+        expect(prompts[1]).not.toContain('"idx": 20')
+    })
+
+    it("maps indices back correctly when the model echoes what it was sent", async () => {
+        // Echo mock: returns exactly the idx values present in the prompt, which
+        // is the honest model behaviour. With renumbering removed this returns
+        // 20-24 for batch 2, every entry is dropped as out of range, and the
+        // batch aborts — so this test fails loudly rather than silently passing.
+        const echo: LlmClient = {
+            provider: "inception",
+            model: "mercury-2",
+            classify: vi.fn(async (prompt: string) => {
+                const idxs = [...prompt.matchAll(/"idx":\s*(\d+)/g)].map((m) => Number(m[1]))
+                return JSON.stringify(idxs.map((i) => row(i)))
+            }),
+        }
+        const out = await classifyReposBatched(mkRepos(25), echo, mkLogger())
+        expect(out).not.toBeNull()
+        expect(out!.size).toBe(25)
+        for (let i = 0; i < 25; i++) expect(out!.has(i)).toBe(true)
+    })
+
+    it("aborts when every index in a batch is out of range", async () => {
+        // partial.size is 2 here, so checking it before the range filter would
+        // let this through as a "partial" result and write fallback rows.
+        const client: LlmClient = {
+            provider: "inception",
+            model: "mercury-2",
+            classify: vi.fn().mockResolvedValue(JSON.stringify([row(50), row(51)])),
+        }
+        expect(await classifyReposBatched(mkRepos(2), client, mkLogger())).toBeNull()
+    })
+
+    it("does not throw on a non-integer index", async () => {
+        const client: LlmClient = {
+            provider: "inception",
+            model: "mercury-2",
+            classify: vi.fn().mockResolvedValue(JSON.stringify([{ ...row(0), idx: 1.5 }, row(0)])),
+        }
+        const out = await classifyReposBatched(mkRepos(2), client, mkLogger())
+        expect(out!.size).toBe(1)
+    })
+
     it("maps a locally-numbered second batch back onto global indices", async () => {
         const out = await classifyReposBatched(mkRepos(25), localNumbering(), mkLogger())
         expect(out).not.toBeNull()

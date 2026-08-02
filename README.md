@@ -49,7 +49,7 @@ Everything downstream of the CSV is a **pure, deterministic transform** — rege
 
 - **Node.js 20+**
 - **Google Chrome** (driven over the DevTools Protocol)
-- A **Gemini API key** (free tier works)
+- An API key for **one** LLM provider — Google Gemini (default) or InceptionLabs Mercury 2 (both have free tiers)
 - *Optional:* a **GitHub token** (raises the API limit from 60 → 5,000 req/hr)
 
 ## Setup
@@ -57,8 +57,10 @@ Everything downstream of the CSV is a **pure, deterministic transform** — rege
 ```bash
 npm install
 cp .env.example .env
-#   GEMINI_API_KEY  (required)
-#   GITHUB_TOKEN    (optional — higher GitHub rate limit)
+#   LLM_PROVIDER           (optional — gemini by default)
+#   GEMINI_API_KEY         (required when LLM_PROVIDER=gemini)
+#   INCEPTIONLABS_API_KEY  (required when LLM_PROVIDER=inception)
+#   GITHUB_TOKEN           (optional — higher GitHub rate limit)
 ```
 
 Start Chrome with remote debugging (leave the window open):
@@ -169,12 +171,14 @@ resolves `.env` relative to the working directory, so services must run with the
 src/
   main.ts            Post-scraper orchestrator      (npm run scrape)
   discover-repos.ts  Repo-discovery orchestrator     (npm run discover)
-  reclassify.ts      Re-classify the existing CSV    (npm run reclassify)
+  reclassify.ts      One-shot legacy CSV migration   (npm run reclassify)
   scrape-feed.ts     Scrolls the X feed, extracts posts
   scrape-post.ts     Scrapes a single post page + comments
   dom-extract.ts     Browser-side DOM extraction (injected into Chrome)
-  classify.ts        Gemini client — post classification (batched)
-  classify-repo.ts   Gemini client — repo classification (taxonomy)
+  llm.ts             Provider transport — Gemini and Inception clients
+  parse-json.ts      Coerces an LLM response into a JSON array
+  classify.ts        Post classification (batched)
+  classify-repo.ts   Repo classification (taxonomy) + batching
   resolve-links.ts   URL redirect resolution + GitHub API
   schema.ts          Taxonomy: domains, subdomains, types, platforms, targets
   csv.ts             CSV read/write + RepoRecord schema

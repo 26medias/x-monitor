@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 # One-time setup
 npm install
-cp .env.example .env   # fill in GEMINI_API_KEY (required), GITHUB_TOKEN (optional)
+cp .env.example .env   # fill in the key for your LLM_PROVIDER (GEMINI_API_KEY by default), GITHUB_TOKEN (optional)
 
 # Start Chrome with remote debugging (must be running before any script)
 ./start-chrome.sh

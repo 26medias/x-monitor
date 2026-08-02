@@ -180,16 +180,22 @@ export async function classifyReposBatched(
         const batch = repos.slice(start, start + REPO_BATCH_SIZE)
         const local = batch.map((repo, i) => ({ ...repo, idx: i }))
         const partial = await classifyRepos(local, client)
-        if (partial.size === 0) {
+        // Count what we ACCEPT, not what came back: a batch whose indices are
+        // all out of range contributes nothing, and checking partial.size first
+        // would let it through as a "partial" result and write fallback rows.
+        // Number.isInteger also stops a fractional idx indexing past the array.
+        let accepted = 0
+        for (const [localIdx, classification] of partial) {
+            if (!Number.isInteger(localIdx) || localIdx < 0 || localIdx >= batch.length) continue
+            out.set(batch[localIdx].idx, classification)
+            accepted++
+        }
+        if (accepted === 0) {
             logger.error(
                 "classify",
-                `classifier returned 0/${batch.length} for the batch at offset ${start}; skipping CSV write so the next run can retry`,
+                `classifier returned 0/${batch.length} usable entries for the batch at offset ${start}; skipping CSV write so the next run can retry`,
             )
             return null
-        }
-        for (const [localIdx, classification] of partial) {
-            if (localIdx < 0 || localIdx >= batch.length) continue
-            out.set(batch[localIdx].idx, classification)
         }
     }
     if (out.size < repos.length) {

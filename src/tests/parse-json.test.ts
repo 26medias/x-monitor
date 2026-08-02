@@ -64,6 +64,34 @@ describe("parseJsonArray", () => {
         if (!r.ok) expect(r.reason).toBe("shape")
     })
 
+    it("does NOT mine the empty targets array out of a SCHEMA-CONFORMANT bare object", () => {
+        // Every object REPO_SCHEMA requires carries `targets: []`. An earlier
+        // implementation sliced that empty array out and reported {ok:true,
+        // value:[]} — a false accept on the single most realistic bad input.
+        const r = parseJsonArray(
+            '{"idx":0,"description":"d","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":["Web"],"targets":[],"is_resource_list":false}',
+        )
+        expect(r.ok).toBe(false)
+        if (!r.ok) expect(r.reason).toBe("shape")
+    })
+
+    it("finds the answer even when later prose contains a bracket", () => {
+        // Anchoring the slice on lastIndexOf("]") made this unrecoverable.
+        expect(ok(parseJsonArray('[{"id":"1"}]\nNote: see [1].'))).toEqual([{ id: "1" }])
+    })
+
+    it("is not confused by a closing bracket inside a string value", () => {
+        expect(ok(parseJsonArray('Here:\n[{"description":"an array [like this]"}]'))).toEqual([
+            { description: "an array [like this]" },
+        ])
+    })
+
+    it("accepts an empty array as a whole response but never as a slice", () => {
+        expect(parseJsonArray("[]").ok).toBe(true)
+        expect(parseJsonArray('{"results":[]}').ok).toBe(true)
+        expect(parseJsonArray('prose {"targets":[]} more prose').ok).toBe(false)
+    })
+
     it("rejects an array whose head is not an object", () => {
         const r = parseJsonArray('["Web","CLI"]')
         expect(r.ok).toBe(false)

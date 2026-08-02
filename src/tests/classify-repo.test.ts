@@ -121,37 +121,37 @@ describe("classifyRepos", () => {
         const result = await classifyRepos([mkRepo(0, "a", "b")], client)
         expect(result.size).toBe(0)
     })
-})
 
-it("builds an array-rooted schema carrying the taxonomy enums", async () => {
-    const client: LlmClient = { provider: "inception", model: "mercury-2", classify: vi.fn().mockResolvedValue("[]") }
-    await classifyRepos([mkRepo(0, "a", "b")], client)
-    const schema = (client.classify as ReturnType<typeof vi.fn>).mock.calls[0][1]
-    expect(schema.schema.type).toBe("array")
-    expect(schema.schema.items.properties.domain.enum).toContain("Other")
-    expect(schema.schema.items.properties.platforms.items.enum.length).toBeGreaterThan(0)
-})
+    it("builds an array-rooted schema carrying the taxonomy enums", async () => {
+        const client: LlmClient = { provider: "inception", model: "mercury-2", classify: vi.fn().mockResolvedValue("[]") }
+        await classifyRepos([mkRepo(0, "a", "b")], client)
+        const schema = (client.classify as ReturnType<typeof vi.fn>).mock.calls[0][1]
+        expect(schema.schema.type).toBe("array")
+        expect(schema.schema.items.properties.domain.enum).toContain("Other")
+        expect(schema.schema.items.properties.platforms.items.enum.length).toBeGreaterThan(0)
+    })
 
-it("recovers a prose-prefixed fenced array", async () => {
-    const client: LlmClient = {
-        provider: "inception",
-        model: "mercury-2",
-        classify: vi.fn().mockResolvedValue(
-            'Sure, here you go:\n```json\n[{"idx":0,"description":"d","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":[],"targets":[],"is_resource_list":false}]\n```',
-        ),
-    }
-    const out = await classifyRepos([mkRepo(0, "a", "b")], client)
-    expect(out.get(0)?.domain).toBe("Other")
-})
+    it("recovers a prose-prefixed fenced array", async () => {
+        const client: LlmClient = {
+            provider: "inception",
+            model: "mercury-2",
+            classify: vi.fn().mockResolvedValue(
+                'Sure, here you go:\n```json\n[{"idx":0,"description":"d","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":[],"targets":[],"is_resource_list":false}]\n```',
+            ),
+        }
+        const out = await classifyRepos([mkRepo(0, "a", "b")], client)
+        expect(out.get(0)?.domain).toBe("Other")
+    })
 
-it("skips a null element instead of throwing", async () => {
-    const client: LlmClient = {
-        provider: "inception",
-        model: "mercury-2",
-        classify: vi.fn().mockResolvedValue(
-            '[{"idx":0,"description":"d","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":[],"targets":[],"is_resource_list":false},null]',
-        ),
-    }
-    const out = await classifyRepos([mkRepo(0, "a", "b")], client)
-    expect(out.size).toBe(1)
+    it("skips a null element instead of throwing", async () => {
+        const client: LlmClient = {
+            provider: "inception",
+            model: "mercury-2",
+            classify: vi.fn().mockResolvedValue(
+                '[{"idx":0,"description":"d","domain":"Other","subdomain":"Other","repo_type":"Library","platforms":[],"targets":[],"is_resource_list":false},null]',
+            ),
+        }
+        const out = await classifyRepos([mkRepo(0, "a", "b")], client)
+        expect(out.size).toBe(1)
+    })
 })

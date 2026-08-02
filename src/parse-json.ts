@@ -33,9 +33,9 @@ function tryParse(s: string): unknown | undefined {
  * stops an incidental field array (e.g. "platforms": ["Web"]) from being
  * mistaken for the result set.
  */
-function coerce(value: unknown): { value: unknown[]; unwrapped: boolean } | undefined {
+function coerce(value: unknown, allowEmpty: boolean): { value: unknown[]; unwrapped: boolean } | undefined {
     if (Array.isArray(value)) {
-        if (value.length === 0) return { value, unwrapped: false }
+        if (value.length === 0) return allowEmpty ? { value, unwrapped: false } : undefined
         const head = value[0]
         if (typeof head === "object" && head !== null && !Array.isArray(head)) {
             return { value, unwrapped: false }
@@ -46,33 +46,61 @@ function coerce(value: unknown): { value: unknown[]; unwrapped: boolean } | unde
     const obj = value as Record<string, unknown>
     for (const key of UNWRAP_KEYS) {
         if (!(key in obj)) continue
-        const inner = coerce(obj[key])
+        const inner = coerce(obj[key], allowEmpty)
         if (inner) return { value: inner.value, unwrapped: true }
     }
     return undefined
 }
 
 /**
- * Candidates in order of trustworthiness: the whole response, then the first
- * fenced block anywhere in it, then [ ... ] slices anchored at each opening
- * bracket. Slicing from every "[" (not just the first) survives prose that
- * happens to contain a bracket before the real payload.
+ * Balanced [ ... ] spans, one per opening bracket, honouring string literals so
+ * a "]" inside a description cannot end a span early.
+ *
+ * Anchoring the end on lastIndexOf("]") instead would be wrong in both
+ * directions: `[{…}]\nNote: see [1].` would never yield the real answer, and a
+ * bare result object would have its trailing `"targets": []` mined out of the
+ * middle as if it were the result set.
  */
+function bracketSpans(raw: string): string[] {
+    const out: string[] = []
+    for (let i = 0; i < raw.length && out.length < MAX_SLICES; i++) {
+        if (raw[i] !== "[") continue
+        let depth = 0
+        let inString = false
+        let escaped = false
+        for (let j = i; j < raw.length; j++) {
+            const ch = raw[j]
+            if (inString) {
+                if (escaped) escaped = false
+                else if (ch === "\\") escaped = true
+                else if (ch === '"') inString = false
+                continue
+            }
+            if (ch === '"') {
+                inString = true
+            } else if (ch === "[" || ch === "{") {
+                depth++
+            } else if (ch === "]" || ch === "}") {
+                depth--
+                if (depth === 0) {
+                    out.push(raw.slice(i, j + 1))
+                    break
+                }
+                if (depth < 0) break
+            }
+        }
+    }
+    return out
+}
+
+/** Candidates in order of trustworthiness. */
 function candidates(raw: string): Array<[Exclude<ParseVia, "unwrap">, string]> {
     const out: Array<[Exclude<ParseVia, "unwrap">, string]> = [["direct", raw.trim()]]
 
     const fence = /```[a-zA-Z]*\s*\n?([\s\S]*?)```/.exec(raw)
     if (fence?.[1]) out.push(["fence", fence[1].trim()])
 
-    const last = raw.lastIndexOf("]")
-    if (last !== -1) {
-        let taken = 0
-        for (let i = 0; i < last && taken < MAX_SLICES; i++) {
-            if (raw[i] !== "[") continue
-            taken++
-            out.push(["slice", raw.slice(i, last + 1)])
-        }
-    }
+    for (const span of bracketSpans(raw)) out.push(["slice", span])
     return out
 }
 
@@ -82,7 +110,11 @@ export function parseJsonArray(raw: string): ParsedArray {
         const parsed = tryParse(candidate)
         if (parsed === undefined) continue
         sawValidJson = true
-        const coerced = coerce(parsed)
+        // An empty array is a legitimate whole response, but an empty array
+        // carved out of the middle of some larger structure is evidence of
+        // nothing — accepting it would silently turn a malformed response into
+        // "zero results".
+        const coerced = coerce(parsed, via !== "slice")
         if (coerced) {
             return { ok: true, value: coerced.value, via: coerced.unwrapped ? "unwrap" : via }
         }
