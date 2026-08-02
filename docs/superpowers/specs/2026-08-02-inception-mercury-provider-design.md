@@ -63,6 +63,30 @@ Three facts follow:
    `reasoning_tokens` is a separate billing field. `message` keys are
    `["role","content","tool_calls","tool_call_id"]`.
 
+**Probe 3 — the live verification gate (§7.4), 2026-08-02, run against the finished implementation.**
+Real data: 10 posts from `data/2026-04-30/`, 40 rows from `data/github-repos.csv` (two batches).
+
+| Provider | Job | Runs | Result | `via` | Latency |
+|---|---|---|---|---|---|
+| Mercury 2 | posts ×10 | 3/3 | 10/10 ids | `direct` | 1.6–1.8s |
+| Mercury 2 | repos ×40 | 3/3 | 40/40 idx, 2 calls | `direct` | 5.5–8.2s per call |
+| Gemini 2.5 Flash | posts ×10 | 1/1 | 10/10 ids | `direct` | 8.5s |
+| Gemini 2.5 Flash | repos ×40 | 1/1 | 40/40 idx, 2 calls | `direct` | 26–31s per call |
+
+No throws, no `finish_reason=length`, every `domain`/`repo_type` inside the `schema.ts` enums, and
+`via === "direct"` on every single call — the array-root contract held on all 16 requests.
+
+**The second batch came back numbered 0–19, not 20–39**, on every run and for both providers. That
+settles the question §5.6 rule 1 was written against: the model echoes exactly the indices it is
+given. The renumber-and-map-back step is therefore load-bearing — without the map-back, batch 2's
+results would land on keys 0–19 and overwrite batch 1's correct classifications.
+
+Incidental: Mercury is roughly 4–5× faster than Gemini on the repo prompt (5.5–8.2s vs 26–31s).
+
+The browser-driven leg of the Gemini regression (`npm run discover`) was **not** run — Chrome was not
+listening on the CDP port. The classification path it exercises is covered above; the scraping path
+is untouched by this change.
+
 Observed but not acted on: the same repo classified differently across the three runs
 (langgraph → `Text/Other` twice, `Code/Coding Agent Framework` once). That is ordinary LLM variance
 at `temperature: 0.5`, not a defect in this design. See §8.
