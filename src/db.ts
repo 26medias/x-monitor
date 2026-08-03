@@ -7,7 +7,18 @@ import { existsSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 
 /** Schema version stamped by the migration into `PRAGMA user_version`. */
-export const SCHEMA_VERSION = 1
+export const SCHEMA_VERSION = 2
+
+/**
+ * SQLite's datetime() emits "2026-07-27 12:00:00" — space separator, no milliseconds,
+ * no Z — which does NOT string-compare correctly against toISOString() values. Measured:
+ * a row 12h older than a datetime()-computed cutoff is excluded, because 'T' (0x54)
+ * sorts after ' ' (0x20). strftime with this format round-trips exactly.
+ *
+ * Both `?`s are bound: the base timestamp, then the offset (e.g. `'-7 days'`). Every
+ * window comparison against a stored timestamp goes through this constant.
+ */
+export const ISO_OFFSET_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', ?, ?)"
 
 /** Location of the store, relative to the repo root. Never hardcode it elsewhere. */
 export const DB_PATH = "data/repos.sqlite"
@@ -42,12 +53,18 @@ export function assertNodeVersion(version: string = process.version): void {
 }
 
 /**
- * Opens the store with WAL, `synchronous=FULL` and a per-connection `busy_timeout`.
+ * Opens the store with WAL, `synchronous=FULL`, foreign keys and a per-connection
+ * `busy_timeout`.
  *
  * With `create` unset the file must already exist and carry `user_version =
- * SCHEMA_VERSION`; only the migration is allowed to create schema.
+ * SCHEMA_VERSION`; only the migrations are allowed to create schema.
+ *
+ * `skipVersionCheck` is for `migrate:history` alone: it must open a database that is
+ * still at v1. It deliberately does NOT imply `create`, because `create` also skips the
+ * existsSync guard, and a wrong working directory would then silently produce an empty
+ * database instead of failing.
  */
-export function openDb(path: string, opts: { create?: boolean } = {}): DatabaseSync {
+export function openDb(path: string, opts: { create?: boolean; skipVersionCheck?: boolean } = {}): DatabaseSync {
     assertNodeVersion()
     const create = opts.create === true
     const isMemory = path === MEMORY_PATH
@@ -61,6 +78,10 @@ export function openDb(path: string, opts: { create?: boolean } = {}): DatabaseS
         db.exec(`PRAGMA journal_mode = WAL`)
         db.exec(`PRAGMA synchronous = FULL`)
         db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
+        // node:sqlite happens to enable foreign keys by default today. Stated explicitly
+        // so `repo_stats_history.repo_id REFERENCES repos(id)` stays enforced if that
+        // default ever changes — it is per-connection, not stored in the file.
+        db.exec(`PRAGMA foreign_keys = ON`)
 
         // `:memory:` silently ignores journal_mode=WAL and reports "memory", so the
         // assertion only makes sense for a file database.
@@ -71,12 +92,21 @@ export function openDb(path: string, opts: { create?: boolean } = {}): DatabaseS
             }
         }
 
-        if (!create) {
+        if (!create && opts.skipVersionCheck !== true) {
             const version = pragma<{ user_version?: number }>(db, "user_version")?.user_version
+            // Two distinct remedies, so they get two distinct messages: at 2am "run the
+            // migration" and "redeploy" are not interchangeable. Lowering SCHEMA_VERSION
+            // is never the fix for the second one.
+            if (version !== undefined && version > SCHEMA_VERSION) {
+                throw new Error(
+                    `database at ${path} has user_version ${version}, but this code expects ${SCHEMA_VERSION}` +
+                        ` — the database is newer than this code; redeploy the newer code`,
+                )
+            }
             if (version !== SCHEMA_VERSION) {
                 throw new Error(
                     `database at ${path} has user_version ${String(version)}, expected ${SCHEMA_VERSION}` +
-                        ` — run npm run migrate:sqlite`,
+                        ` — run npm run migrate:history (or npm run migrate:sqlite if the store has not been created yet)`,
                 )
             }
         }

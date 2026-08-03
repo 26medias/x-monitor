@@ -1,14 +1,53 @@
 // src/schema-sql.ts
 //
 // The `repos` schema and the mapping from a stored row to the public export
-// contract. The DDL below is executed in exactly ONE place — the migration
-// (`src/migrate-to-sqlite.ts`). Every other opener asserts `PRAGMA user_version`
-// instead of creating anything, so a typo in a second copy of the schema can never
-// produce a subtly different table.
+// contract. The DDL below is executed in exactly TWO places — the initial migration
+// (`src/migrate-to-sqlite.ts`, which creates the whole current schema) and the v1 -> v2
+// upgrade (`src/migrate-history.ts`, which execs `HISTORY_SCHEMA` alone). Every other
+// opener asserts `PRAGMA user_version` instead of creating anything, so a typo in a
+// second copy of the schema can never produce a subtly different table.
 import type { RepoRecord } from "./csv.ts"
 
+/** Name of the stats history table. Never spell it out at a call site. */
+export const HISTORY_TABLE = "repo_stats_history"
+
 /**
- * The full schema, including the `user_version` stamp that `openDb` asserts.
+ * History as validity intervals, not point observations.
+ *
+ * On a confirmed 200: no prior row -> INSERT (`first = last = now`); values equal to the
+ * latest row -> `UPDATE last_seen_at = now`; values differ -> INSERT a new row. A gap
+ * between row N's `last_seen_at` and row N+1's `first_seen_at` is therefore an explicit
+ * unobserved window rather than a flat line a chart would draw as "unchanged".
+ *
+ * Exported on its own because `migrate-history.ts` applies exactly this fragment to an
+ * existing v1 database; `REPOS_SCHEMA` below embeds it for a database created from scratch.
+ *
+ * `REFERENCES repos(id)` is only enforced because `openDb` sets `PRAGMA foreign_keys = ON`.
+ */
+export const HISTORY_SCHEMA = `
+CREATE TABLE ${HISTORY_TABLE} (
+    id            INTEGER PRIMARY KEY,
+    repo_id       INTEGER NOT NULL REFERENCES repos(id),
+    first_seen_at TEXT NOT NULL,   -- UTC ISO: value first observed
+    last_seen_at  TEXT NOT NULL,   -- UTC ISO: value most recently confirmed
+    stars         INTEGER,
+    forks         INTEGER
+);
+CREATE INDEX repo_stats_history_repo_time ON ${HISTORY_TABLE} (repo_id, first_seen_at);
+`
+
+/** A history row as stored. `id` is the row's own key, not `repo_id`. */
+export interface HistoryRow {
+    id: number
+    repo_id: number
+    first_seen_at: string
+    last_seen_at: string
+    stars: number | null
+    forks: number | null
+}
+
+/**
+ * The full current schema, including the `user_version` stamp that `openDb` asserts.
  *
  * The two CHECK constraints are load-bearing:
  *
@@ -20,9 +59,12 @@ import type { RepoRecord } from "./csv.ts"
  *    before parsing, so a single newline in an LLM-written description corrupts every
  *    row after it in the published catalog.
  *
- * The last six columns are reserved for the phase-2 stats refresher. They stay NULL,
- * and they are deliberately absent from `CSV_COLUMNS` so the exported file keeps its
- * current 13-column public header.
+ * The last six columns are written by the stats refresher. They are deliberately absent
+ * from `CSV_COLUMNS` so the exported file keeps its current 13-column public header.
+ *
+ * A database created from this constant is already at v2, so `migrateHistory` reports
+ * `already-current` for it — only stores created before the history table need the
+ * upgrade path.
  */
 export const REPOS_SCHEMA = `
 CREATE TABLE repos (
@@ -50,7 +92,8 @@ CREATE TABLE repos (
     gone_at         TEXT
 );
 CREATE UNIQUE INDEX repos_url_unique ON repos (lower(repo_url));
-PRAGMA user_version = 1;
+${HISTORY_SCHEMA}
+PRAGMA user_version = 2;
 `
 
 /** A row as stored. `RepoRecord` (13 all-string fields) is the export contract. */

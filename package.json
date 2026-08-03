@@ -7,6 +7,7 @@
         "scrape": "tsx src/main.ts",
         "discover": "tsx src/discover-repos.ts",
         "migrate:sqlite": "tsx src/migrate-to-sqlite.ts",
+        "migrate:history": "tsx src/migrate-history.ts",
         "export:csv": "tsx src/export-csv.ts",
         "build:awesome": "tsx src/awesome/build.ts",
         "test": "vitest run",
