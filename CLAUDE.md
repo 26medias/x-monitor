@@ -48,6 +48,7 @@ The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Pr
 - `parse-json.ts` — Coerces an LLM response into a JSON array, tolerating fences and prose
 - `classify-repo.ts` — Separate prompt for repo classification using the taxonomy in `schema.ts`; also owns `classifyReposBatched` (chunks at `REPO_BATCH_SIZE`, renumbers each batch 0..k-1 and maps results back, returns `null` to mean "abort, write nothing")
 - `resolve-links.ts` — Follows short-link redirects and calls `api.github.com/repos/:owner/:repo`
+- `like.ts` — `likeFocalPost` for `discover --like`; scopes every locator to the focal post's article and confirms the like registered
 - `storage.ts` — JSON file I/O and date helpers; `csv.ts` — CSV read/write for `data/github-repos.csv`
 - `schema.ts` — Single source of truth for `Domain`, `RepoType`, `Platform`, `Target` enums used in the classifier prompts, the Inception JSON schema, and TypeScript types
 - `auth.ts` — Validates that the current browser page is a logged-in X session; `login.ts` — interactive login flow that saves cookies
@@ -57,6 +58,8 @@ The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Pr
 **Classifier invariants** — these are load-bearing and easy to break:
 - `classifyPosts` **throws** on an unusable response; `classifyRepos` **warns and returns an empty Map**, never throws. `classifyReposBatched` turns that empty Map into an abort so `discover-repos.ts` writes nothing rather than persisting `Other`/`Other`/`Library` fallback rows — which `loadExistingUrls` would then treat as tracked forever.
 - `parseJsonArray` type-checks only the array's **first** element, so callers must guard each element before use.
+
+**X DOM invariant** — a status page renders many `<article>` elements (thread ancestors above the focal post, replies below), each with its own action bar, and X flips the like button's testid from `like` to `unlike` once liked. So an unscoped `article [data-testid="like"]` walks past an already-liked focal post into the replies, whose compact action bar puts the views/analytics link ~100px right of the like button. Always scope to the focal post's own article — it is the only one linking to its own status id.
 - Adding a provider means implementing `LlmClient` in `llm.ts` and nothing else; prompts and parsing are provider-agnostic.
 
 ## Environment variables

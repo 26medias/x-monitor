@@ -14,6 +14,7 @@ import { fetchRepoInfo, parseGitHubRepo, resolveUrl, type GitHubRepo } from "./r
 import type { CliOptions, Post } from "./types.ts"
 import { CSV_HEADER, recordToCsvLine, loadExistingUrls, type RepoRecord } from "./csv.ts"
 import { classifyReposBatched, type RepoForClassification } from "./classify-repo.ts"
+import { likeFocalPost } from "./like.ts"
 
 /* ── Link collection ────────────────────────────────────────────── */
 
@@ -175,24 +176,22 @@ async function runOnce(ctx: RunContext): Promise<number> {
 
         // 5. Like posts that link to GitHub repos
         if (opts.like) {
-            const postUrlsToLike = new Set<string>()
+            const postsToLike = new Map<string, string>()
             for (const r of resolved) {
-                if (r.qualifiesForLike) postUrlsToLike.add(r.sourcePostUrl)
+                if (r.qualifiesForLike) postsToLike.set(r.sourcePostId, r.sourcePostUrl)
             }
-            if (postUrlsToLike.size > 0) {
-                logger.info(`liking ${postUrlsToLike.size} posts`)
-                for (const postUrl of postUrlsToLike) {
+            if (postsToLike.size > 0) {
+                logger.info(`liking ${postsToLike.size} posts`)
+                for (const [postId, postUrl] of postsToLike) {
                     try {
                         await launched.page.goto(postUrl, { waitUntil: "domcontentloaded" })
-                        await delay(1500, 3000)
-                        const likeBtn = launched.page.locator('article [data-testid="like"]').first()
-                        if (await likeBtn.isVisible({ timeout: 3000 })) {
-                            await likeBtn.click()
-                            logger.info(`  liked ${postUrl}`)
-                            await delay(1000, 2000)
-                        } else {
-                            logger.info(`  ${postUrl} (already liked)`)
-                        }
+                        await delay(800, 1600)
+                        const result = await likeFocalPost(launched.page, postId, logger)
+                        if (result === "liked") logger.info(`  liked ${postUrl}`)
+                        else if (result === "already-liked") logger.info(`  ${postUrl} (already liked)`)
+                        else if (result === "not-found") logger.warn(`  ${postUrl} never rendered — not liked`)
+                        else logger.warn(`  ${postUrl} — not liked`)
+                        await delay(1000, 2000)
                     } catch (e) {
                         logger.warn(`  failed to like ${postUrl}: ${(e as Error).message}`)
                     }
