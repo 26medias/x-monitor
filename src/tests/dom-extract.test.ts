@@ -72,3 +72,85 @@ describe("EXTRACT_ARTICLE_FN url extraction", () => {
         expect(raw?.handle).toBe("alice")
     })
 })
+
+describe("EXTRACT_ARTICLE_FN metrics", () => {
+    let browser: Browser
+    let page: Page
+
+    // X swaps the like button's testid to `unlike` on posts this session has liked.
+    // Since the discover loop likes posts, reading only `like` zeroed the count on
+    // exactly the posts it engaged with.
+    const withLikeButton = (testid: "like" | "unlike", count: string) => `
+<article tabindex="-1">
+  <a href="/alice/status/111" role="link">permalink</a>
+  <div data-testid="User-Name"><span>Alice</span><span>@alice</span></div>
+  <div data-testid="tweetText">a post</div>
+  <time datetime="2026-08-02T12:00:00.000Z">12:00</time>
+  <div role="group">
+    <button data-testid="reply">3</button>
+    <button data-testid="retweet">5</button>
+    <button data-testid="${testid}">${count}</button>
+  </div>
+</article>`
+
+    const extract = () =>
+        page.locator("article").first().evaluate(new Function("article", `return (${EXTRACT_FN})(article)`) as never) as Promise<{
+            metrics: { likes: number; retweets: number; replies: number }
+        } | null>
+
+    beforeAll(async () => {
+        browser = await chromium.launch({ channel: "chrome" })
+        page = await browser.newPage()
+    })
+
+    afterAll(async () => {
+        await browser?.close()
+    })
+
+    it("reads the like count from an already-liked post's unlike button", async () => {
+        await page.setContent(withLikeButton("unlike", "379"))
+
+        const raw = await extract()
+
+        expect(raw?.metrics.likes).toBe(379)
+    })
+
+    it("still reads the like count from a not-yet-liked post", async () => {
+        await page.setContent(withLikeButton("like", "18"))
+
+        const raw = await extract()
+
+        expect(raw?.metrics.likes).toBe(18)
+    })
+
+    // The focal post renders views as "22.5K Views", not a bare number.
+    const withViews = (text: string) => `
+<article tabindex="-1">
+  <a href="/alice/status/111" role="link">permalink</a>
+  <div data-testid="tweetText">a post</div>
+  <a href="/alice/status/111/analytics">${text}</a>
+  <div role="group"><button data-testid="like">1</button></div>
+</article>`
+
+    const views = async (text: string) => {
+        await page.setContent(withViews(text))
+        const raw = (await page
+            .locator("article")
+            .first()
+            .evaluate(new Function("article", `return (${EXTRACT_FN})(article)`) as never)) as { metrics: { views: number } } | null
+        return raw?.metrics.views
+    }
+
+    it("parses a suffixed view count with its label", async () => {
+        expect(await views("22.5K Views")).toBe(22500)
+    })
+
+    it("parses a plain view count with its label", async () => {
+        expect(await views("843 Views")).toBe(843)
+    })
+
+    it("parses millions and comma-grouped counts", async () => {
+        expect(await views("3.2M Views")).toBe(3200000)
+        expect(await views("1,234")).toBe(1234)
+    })
+})

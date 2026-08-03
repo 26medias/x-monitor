@@ -7,7 +7,9 @@ export const EXTRACT_ARTICLE_FN = String.raw`
     const parseCount = (s) => {
         if (!s) return 0
         const t = s.replace(/,/g, "").trim().toUpperCase()
-        const m = t.match(/^([\d.]+)([KMB]?)$/)
+        // Not anchored at the end: the views link reads "22.5K Views", and an
+        // anchored match fell through to parseInt, which yielded 22.
+        const m = t.match(/^([\d.]+)([KMB]?)/)
         if (!m) {
             const n = parseInt(t, 10)
             return Number.isFinite(n) ? n : 0
@@ -75,7 +77,8 @@ export const EXTRACT_ARTICLE_FN = String.raw`
     const groupBtn = (testid) => article.querySelector('[data-testid="' + testid + '"]')
     const replyEl = groupBtn("reply")
     const retweetEl = groupBtn("retweet")
-    const likeEl = groupBtn("like")
+    // X swaps this testid to "unlike" on posts the current session has liked.
+    const likeEl = groupBtn("like") || groupBtn("unlike")
     const viewLink = article.querySelector('a[href*="/analytics"]')
 
     const metrics = {

@@ -63,10 +63,17 @@ export async function classifyPosts(
         if (typeof item.id !== "string") continue
         byId.set(item.id, { matched: !!item.matched, reasoning: String(item.reasoning ?? ""), subject })
     }
-    for (const p of posts) {
-        if (!byId.has(p.id)) {
-            throw new Error(`classifier missing result for post id ${p.id}`)
-        }
+    // A response that classified nothing is a systemic failure — surface it.
+    if (byId.size === 0) {
+        throw new Error(`classifier returned no usable results for ${posts.length} posts: ${raw.slice(0, 200)}`)
+    }
+    // Individual omissions are not: callers leave those posts at their default
+    // `matched: false`, so the batch's other results are still worth keeping.
+    const missing = posts.filter((p) => !byId.has(p.id))
+    if (missing.length > 0) {
+        console.warn(
+            `classifyPosts: no result for ${missing.length} of ${posts.length} posts (${missing.map((p) => p.id).join(", ")}) — treating as unmatched`,
+        )
     }
     return byId
 }

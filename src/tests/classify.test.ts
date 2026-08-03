@@ -57,6 +57,36 @@ describe("classifyPosts", () => {
         expect(result.get("1")?.matched).toBe(true)
     })
 
+    it("keeps the posts it did classify when the response omits one", async () => {
+        const posts = [mkPost("1", "GPT-5 just dropped"), mkPost("2", "more AI news"), mkPost("3", "pasta")]
+        const client: LlmClient = {
+            provider: "inception",
+            model: "test",
+            classify: vi.fn().mockResolvedValue(JSON.stringify([
+                { id: "1", matched: true, reasoning: "AI" },
+                { id: "3", matched: false, reasoning: "food" },
+            ])),
+        }
+
+        // Throwing here aborted the whole run — ~7% of runs on the appliance died
+        // this way, discarding every post in the batch over one missing result.
+        const result = await classifyPosts(posts, "AI", client)
+
+        expect(result.get("1")?.matched).toBe(true)
+        expect(result.get("3")?.matched).toBe(false)
+        expect(result.has("2")).toBe(false)
+    })
+
+    it("throws when the response classifies none of the posts", async () => {
+        const client: LlmClient = {
+            provider: "inception",
+            model: "test",
+            classify: vi.fn().mockResolvedValue(JSON.stringify([{ nope: true }])),
+        }
+
+        await expect(classifyPosts([mkPost("1", "ai")], "AI", client)).rejects.toThrow(/no usable/i)
+    })
+
     it("throws on malformed response", async () => {
         const client: LlmClient = {
             provider: "gemini",
@@ -66,7 +96,7 @@ describe("classifyPosts", () => {
         await expect(classifyPosts([mkPost("1", "x")], "AI", client)).rejects.toThrow()
     })
 
-    it("throws when response is missing an id", async () => {
+    it("warns naming the posts it could not classify", async () => {
         const client: LlmClient = {
             provider: "gemini",
             model: "test",
@@ -74,9 +104,13 @@ describe("classifyPosts", () => {
                 { id: "1", matched: true, reasoning: "" },
             ])),
         }
-        await expect(
-            classifyPosts([mkPost("1", "a"), mkPost("2", "b")], "AI", client),
-        ).rejects.toThrow(/missing/i)
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+
+        await classifyPosts([mkPost("1", "a"), mkPost("2", "b")], "AI", client)
+
+        // Dropping a post silently would hide a degrading classifier.
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("2"))
+        warn.mockRestore()
     })
 
     it("passes an array-rooted schema to the client", async () => {
