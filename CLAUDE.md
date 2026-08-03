@@ -18,11 +18,15 @@ npm run login
 # Scrape X feed and save posts as JSON
 npm run scrape -- --subject AI --max-posts 10 --top-comments 20
 
-# Discover GitHub repos from X posts and append to CSV
+# Discover GitHub repos from X posts and insert them into the SQLite store
 npm run discover -- --max-posts 20 --top-comments 5 --like --timer 60 --timer-variation 15
 
-# One-shot legacy CSV migration (NOT a general re-classifier — it reads the old 7-column schema)
-npm run reclassify
+# One-shot CSV -> SQLite migration (dry run by default; --apply writes data/repos.sqlite)
+npm run migrate:sqlite
+npm run migrate:sqlite -- --apply
+
+# Export the CSV from SQLite (the ONLY writer of data/github-repos.csv)
+npm run export:csv -- --out data/github-repos.csv
 
 # Tests, type-check, watch mode
 npm test
@@ -49,7 +53,8 @@ The project scrapes X (Twitter) via Playwright connected to a Chrome DevTools Pr
 - `classify-repo.ts` — Separate prompt for repo classification using the taxonomy in `schema.ts`; also owns `classifyReposBatched` (chunks at `REPO_BATCH_SIZE`, renumbers each batch 0..k-1 and maps results back, returns `null` to mean "abort, write nothing")
 - `resolve-links.ts` — Follows short-link redirects and calls `api.github.com/repos/:owner/:repo`
 - `like.ts` — `likeFocalPost` for `discover --like`; scopes every locator to the focal post's article and confirms the like registered
-- `storage.ts` — JSON file I/O and date helpers; `csv.ts` — CSV read/write for `data/github-repos.csv`
+- `storage.ts` — JSON file I/O and date helpers
+- `csv.ts` — the **CSV export contract**, not the store: `RepoRecord`, the 13 `CSV_COLUMNS`/`CSV_HEADER`, and the escape/parse helpers. SQLite is the source of truth; `data/github-repos.csv` is a derived artifact and **only `export-csv.ts` may write it**
 - `schema.ts` — Single source of truth for `Domain`, `RepoType`, `Platform`, `Target` enums used in the classifier prompts, the Inception JSON schema, and TypeScript types
 - `auth.ts` — Validates that the current browser page is a logged-in X session; `login.ts` — interactive login flow that saves cookies
 

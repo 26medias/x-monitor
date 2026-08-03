@@ -151,7 +151,7 @@ export async function classifyRepos(
     return out
 }
 
-/** Shared by discover-repos.ts and reclassify.ts — these must not drift. */
+/** Chunk size used by classifyReposBatched; pinned by a test so it cannot drift silently. */
 export const REPO_BATCH_SIZE = 20
 
 /** Structural subset of Logger, so this module stays independent of log.ts. */

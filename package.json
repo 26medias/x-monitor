@@ -6,8 +6,6 @@
         "login": "tsx src/login.ts",
         "scrape": "tsx src/main.ts",
         "discover": "tsx src/discover-repos.ts",
-        "reclassify": "tsx src/reclassify.ts",
-        "recheck": "tsx src/recheck-stars.ts",
         "migrate:sqlite": "tsx src/migrate-to-sqlite.ts",
         "export:csv": "tsx src/export-csv.ts",
         "build:awesome": "tsx src/awesome/build.ts",
@@ -15,7 +13,7 @@
         "test:watch": "vitest",
         "typecheck": "tsc --noEmit"
     },
-    "engines": { "node": ">=20" },
+    "engines": { "node": ">=22.5" },
     "dependencies": {
         "@google/generative-ai": "^0.21.0",
         "dotenv": "^16.4.5",

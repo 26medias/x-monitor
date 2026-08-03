@@ -47,7 +47,7 @@ Everything downstream of the CSV is a **pure, deterministic transform** — rege
 
 ## Requirements
 
-- **Node.js 20+**
+- **Node.js 22.5+** (the store uses the built-in `node:sqlite`)
 - **Google Chrome** (driven over the DevTools Protocol)
 - An API key for **one** LLM provider — Google Gemini (default) or InceptionLabs Mercury 2 (both have free tiers)
 - *Optional:* a **GitHub token** (raises the API limit from 60 → 5,000 req/hr)
@@ -112,15 +112,6 @@ Same scrape-and-classify front end, but instead of chasing links it saves each m
 ```bash
 npm run scrape -- --subject AI --max-posts 10 --top-comments 20
 ```
-
-### `npm run reclassify` — one-shot legacy CSV migration
-
-⚠️ **Not a general re-classifier.** This is a single-use migration from the original 7-column CSV
-schema to the current one: it expects a legacy `category` column that no longer exists, refuses to
-run once `data/github-repos.legacy.csv` is present, and writes `data/github-repos.v2.csv` for you to
-move into place by hand. It is kept for historical reference. Re-running classification over an
-existing catalog — after editing `schema.ts`, or after switching providers — is **not currently
-supported**.
 
 ### Develop
 
@@ -188,7 +179,7 @@ that existing checkouts keep working untouched.
 
 One caveat before switching a populated catalog: the two models classify slightly differently, so
 rows added before and after a switch will not be perfectly consistent — and there is currently no
-supported way to re-classify an existing CSV (see `npm run reclassify` above).
+supported way to re-classify an existing catalog.
 
 ## Project structure
 
@@ -196,7 +187,6 @@ supported way to re-classify an existing CSV (see `npm run reclassify` above).
 src/
   main.ts            Post-scraper orchestrator      (npm run scrape)
   discover-repos.ts  Repo-discovery orchestrator     (npm run discover)
-  reclassify.ts      One-shot legacy CSV migration   (npm run reclassify)
   scrape-feed.ts     Scrolls the X feed, extracts posts
   scrape-post.ts     Scrapes a single post page + comments
   dom-extract.ts     Browser-side DOM extraction (injected into Chrome)

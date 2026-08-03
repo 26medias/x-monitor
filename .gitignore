@@ -6,6 +6,13 @@ data/
 .session/
 *.log
 
+# SQLite store and its snapshots (already covered by data/, listed explicitly
+# so they stay ignored if data/ is ever narrowed)
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+data/backups/
+
 # Secrets
 .env
 .env.*

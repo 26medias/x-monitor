@@ -158,7 +158,7 @@ describe("classifyReposBatched", () => {
         expect(client.classify).not.toHaveBeenCalled()
     })
 
-    it("exports a batch size matching reclassify's", () => {
+    it("pins the repo batch size", () => {
         expect(REPO_BATCH_SIZE).toBe(20)
     })
 })
