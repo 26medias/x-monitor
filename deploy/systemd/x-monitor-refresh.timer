@@ -1,0 +1,19 @@
+# x-monitor-refresh.timer
+#
+# Hourly trigger for x-monitor-refresh.service. The slice is sized as
+# ceil(tracked / 24), so one sweep of the whole corpus takes about a day.
+# Install to ~/.config/systemd/user/ — see deploy/STATS-REFRESH-CUTOVER.md.
+[Unit]
+Description=x-monitor: hourly GitHub stats refresh
+
+[Timer]
+OnCalendar=hourly
+# Catch up a single missed run after a reboot. Persistent= only has an effect with
+# OnCalendar=, which is why this is not OnUnitActiveSec=.
+Persistent=true
+# Scatter the start away from the top of the hour so the sweep does not repeatedly
+# land on a discover cycle and queue behind its write transaction.
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

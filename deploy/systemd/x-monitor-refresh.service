@@ -1,0 +1,19 @@
+# x-monitor-refresh.service
+#
+# One hourly slice of the GitHub stats refresh. Started by x-monitor-refresh.timer;
+# nothing else starts it. Install to ~/.config/systemd/user/ — see
+# deploy/STATS-REFRESH-CUTOVER.md.
+[Unit]
+Description=x-monitor: refresh GitHub stats for a slice of the corpus
+
+[Service]
+Type=oneshot
+# Mandatory, not cosmetic: dotenv resolves .env relative to the working directory (so
+# GITHUB_TOKEN silently goes missing without this), and DB_PATH is the relative path
+# "data/repos.sqlite", resolved against the repo root.
+WorkingDirectory=%h/x-monitor
+ExecStart=/usr/bin/npm run refresh:stats
+# Outer backstop only. runRefresh has its own 15-minute internal deadline and writes
+# what it collected when that trips; a SIGTERM from here discards the whole slice, so
+# this must stay comfortably above it.
+TimeoutStartSec=25min
