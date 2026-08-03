@@ -9,6 +9,7 @@
         "reclassify": "tsx src/reclassify.ts",
         "recheck": "tsx src/recheck-stars.ts",
         "migrate:sqlite": "tsx src/migrate-to-sqlite.ts",
+        "export:csv": "tsx src/export-csv.ts",
         "build:awesome": "tsx src/awesome/build.ts",
         "test": "vitest run",
         "test:watch": "vitest",
