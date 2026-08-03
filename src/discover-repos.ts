@@ -1,8 +1,8 @@
 // src/discover-repos.ts
 import "dotenv/config"
-import { dirname, join, resolve } from "node:path"
+import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import type { DatabaseSync } from "node:sqlite"
 import { authenticate } from "./auth.ts"
 import { connectBrowser, delay, rand } from "./browser.ts"
 import { classifyPosts } from "./classify.ts"
@@ -12,7 +12,9 @@ import { scrapePostPage } from "./scrape-post.ts"
 import { Logger } from "./log.ts"
 import { fetchRepoInfo, parseGitHubRepo, resolveUrl, type GitHubRepo } from "./resolve-links.ts"
 import type { CliOptions, Post } from "./types.ts"
-import { CSV_HEADER, recordToCsvLine, loadExistingUrls, type RepoRecord } from "./csv.ts"
+import type { RepoRecord } from "./csv.ts"
+import { DB_PATH, openDb } from "./db.ts"
+import { insertRepos, loadExistingUrls } from "./repos-repo.ts"
 import { classifyReposBatched, type RepoForClassification } from "./classify-repo.ts"
 import { likeFocalPost } from "./like.ts"
 
@@ -84,8 +86,7 @@ function parseFlags(argv: string[]): DiscoverOptions {
 
 interface RunContext {
     opts: DiscoverOptions
-    rootDir: string
-    csvPath: string
+    dbPath: string
     logger: Logger
     cdpUrl: string
     llm: LlmClient
@@ -93,12 +94,23 @@ interface RunContext {
 }
 
 async function runOnce(ctx: RunContext): Promise<number> {
-    const { opts, rootDir, csvPath, logger, cdpUrl, llm, ghToken } = ctx
+    const { opts, dbPath, logger, cdpUrl, llm, ghToken } = ctx
+
+    // Opened before the browser: an unmigrated or missing store must fail immediately
+    // rather than after a full scrape whose results would then have nowhere to go.
+    let db: DatabaseSync
+    try {
+        db = openDb(dbPath)
+    } catch (e) {
+        logger.error("db", (e as Error).message)
+        return 1
+    }
 
     let launched
     try {
         launched = await connectBrowser({ cdpUrl })
     } catch (e) {
+        db.close()
         logger.error("connect", `cannot connect to Chrome at ${cdpUrl}. run ./start-chrome.sh first — ${(e as Error).message}`)
         return 1
     }
@@ -139,7 +151,7 @@ async function runOnce(ctx: RunContext): Promise<number> {
         const links = collectLinks(fullPosts)
         logger.info(`resolving ${links.length} unique links`)
 
-        const existingUrls = await loadExistingUrls(csvPath)
+        const existingUrls = loadExistingUrls(db)
         const resolved: ResolvedRepo[] = []
 
         for (let i = 0; i < links.length; i++) {
@@ -213,7 +225,7 @@ async function runOnce(ctx: RunContext): Promise<number> {
         const classMap = await classifyReposBatched(forClassifier, llm, logger)
         if (classMap === null) return 1
 
-        // 7. Append to CSV
+        // 7. Insert into the store (the CSV is exported from it at publish time)
         const newRows: RepoRecord[] = resolved.map((r, i) => {
             const c = classMap.get(i)
             return {
@@ -233,18 +245,11 @@ async function runOnce(ctx: RunContext): Promise<number> {
             }
         })
 
-        await mkdir(join(rootDir, "data"), { recursive: true })
-        let csv: string
-        try {
-            csv = await readFile(csvPath, "utf8")
-            if (!csv.endsWith("\n")) csv += "\n"
-        } catch {
-            csv = CSV_HEADER + "\n"
-        }
-        csv += newRows.map(recordToCsvLine).join("\n") + "\n"
-        await writeFile(csvPath, csv, "utf8")
+        // The unique index settles anything `existingUrls` missed, so `inserted` can be
+        // lower than `newRows.length` without that being a failure.
+        const inserted = insertRepos(db, newRows, new Date().toISOString())
 
-        logger.info(`wrote ${newRows.length} new repos to ${csvPath}`)
+        logger.info(`inserted ${inserted} of ${newRows.length} new repos into ${dbPath}`)
         for (const row of newRows) {
             logger.info(`  ${row.repo_author}/${row.repo_name} [${row.domain}/${row.subdomain} · ${row.repo_type} · ${row.language || "?"}]`)
         }
@@ -254,6 +259,7 @@ async function runOnce(ctx: RunContext): Promise<number> {
         return 1
     } finally {
         await launched.close()
+        db.close()
     }
 }
 
@@ -262,7 +268,7 @@ async function runOnce(ctx: RunContext): Promise<number> {
 async function main(): Promise<number> {
     const here = dirname(fileURLToPath(import.meta.url))
     const rootDir = resolve(here, "..")
-    const csvPath = join(rootDir, "data", "github-repos.csv")
+    const dbPath = resolve(rootDir, DB_PATH)
     const opts = parseFlags(process.argv.slice(2))
     const logger = new Logger()
 
@@ -277,7 +283,7 @@ async function main(): Promise<number> {
 
     const cdpUrl = process.env.CDP_URL ?? "http://localhost:9222"
     const ghToken = process.env.GITHUB_TOKEN
-    const ctx: RunContext = { opts, rootDir, csvPath, logger, cdpUrl, llm, ghToken }
+    const ctx: RunContext = { opts, dbPath, logger, cdpUrl, llm, ghToken }
 
     let lastCode = 0
     while (true) {
