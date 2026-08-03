@@ -23,8 +23,12 @@ export const EXTRACT_ARTICLE_FN = String.raw`
     const m = href && href.match(/\/status\/(\d+)/)
     if (!m) return null
     const id = m[1]
-    const url = "https://x.com" + href.split("?")[0]
     const handle = href.split("/")[1] || ""
+    // Every status anchor carries role="link" — the permalink, but also /photo/N,
+    // /quotes and /analytics — and their order varies by layout. Rebuild the canonical
+    // permalink rather than trusting whichever href matched first, so the pipeline
+    // never navigates to a media or analytics page in place of the post.
+    const url = "https://x.com/" + handle + "/status/" + id
 
     const userNameEl = article.querySelector('[data-testid="User-Name"]')
     let displayName = ""
