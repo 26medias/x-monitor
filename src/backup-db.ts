@@ -70,3 +70,29 @@ function prune(dir: string, keep: number): void {
         rmSync(join(dir, name), { force: true })
     }
 }
+
+/**
+ * `backupDb` wrapped for use on a live write path.
+ *
+ * Called before every insert run: the once-a-day skip inside `backupDb` makes that
+ * cheap, and it is what keeps the snapshot the *earliest* state of the day rather
+ * than the most recently corrupted one.
+ *
+ * A failed snapshot must never stop discovery — losing a backup is recoverable,
+ * losing a scrape run plus its LLM spend is not — so this logs and returns null
+ * instead of throwing.
+ */
+export function dailyBackup(
+    db: DatabaseSync,
+    dir: string,
+    nowIso: string,
+    keep: number,
+    logger: { warn(msg: string): void },
+): string | null {
+    try {
+        return backupDb(db, dir, nowIso, keep)
+    } catch (e) {
+        logger.warn(`daily backup failed (continuing): ${(e as Error).message}`)
+        return null
+    }
+}

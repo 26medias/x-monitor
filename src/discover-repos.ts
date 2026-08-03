@@ -1,6 +1,6 @@
 // src/discover-repos.ts
 import "dotenv/config"
-import { dirname, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { DatabaseSync } from "node:sqlite"
 import { authenticate } from "./auth.ts"
@@ -15,6 +15,7 @@ import type { CliOptions, Post } from "./types.ts"
 import type { RepoRecord } from "./csv.ts"
 import { DB_PATH, openDb } from "./db.ts"
 import { insertRepos, loadExistingUrls } from "./repos-repo.ts"
+import { dailyBackup } from "./backup-db.ts"
 import { classifyReposBatched, type RepoForClassification } from "./classify-repo.ts"
 import { likeFocalPost } from "./like.ts"
 
@@ -245,9 +246,14 @@ async function runOnce(ctx: RunContext): Promise<number> {
             }
         })
 
+        // Snapshot before the day's first write, so the retained copy is the earliest
+        // state of the day rather than one already carrying whatever a bad run did.
+        const nowIso = new Date().toISOString()
+        dailyBackup(db, join(dirname(dbPath), "backups"), nowIso, 14, logger)
+
         // The unique index settles anything `existingUrls` missed, so `inserted` can be
         // lower than `newRows.length` without that being a failure.
-        const inserted = insertRepos(db, newRows, new Date().toISOString())
+        const inserted = insertRepos(db, newRows, nowIso)
 
         logger.info(`inserted ${inserted} of ${newRows.length} new repos into ${dbPath}`)
         for (const row of newRows) {

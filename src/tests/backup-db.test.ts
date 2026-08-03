@@ -1,6 +1,6 @@
 // src/tests/backup-db.test.ts
 import { describe, it, expect } from "vitest"
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { DatabaseSync } from "node:sqlite"
@@ -8,7 +8,7 @@ import { CSV_HEADER } from "../csv.ts"
 import { openDb } from "../db.ts"
 import { REPOS_SCHEMA } from "../schema-sql.ts"
 import { importCsv } from "../migrate-to-sqlite.ts"
-import { backupDb } from "../backup-db.ts"
+import { backupDb, dailyBackup } from "../backup-db.ts"
 
 const NOW = "2026-08-02T12:00:00.000Z"
 
@@ -80,5 +80,34 @@ describe("backupDb", () => {
         const dir = tmp()
         expect(() => backupDb(db, dir, "2026-08-02", 14)).toThrow()
         expect(readdirSync(dir)).toEqual([])
+    })
+})
+
+describe("dailyBackup", () => {
+    it("snapshots once per day and skips the rest of that day's calls", () => {
+        const dir = mkdtempSync(join(tmpdir(), "daily-"))
+        const db = seeded(2)
+        const warns: string[] = []
+        const log = { warn: (m: string) => warns.push(m) }
+
+        const first = dailyBackup(db, dir, "2026-08-03T04:54:08.676Z", 14, log)
+        const second = dailyBackup(db, dir, "2026-08-03T05:10:55.048Z", 14, log)
+
+        expect(first).toContain("repos-2026-08-03.sqlite")
+        expect(second).toBeNull()
+        expect(warns).toEqual([])
+        rmSync(dir, { recursive: true, force: true })
+    })
+
+    it("never lets a backup failure break the caller's write path", () => {
+        const dir = mkdtempSync(join(tmpdir(), "daily-"))
+        const blocked = join(dir, "backups")
+        writeFileSync(blocked, "not a directory")   // mkdirSync will throw on this
+        const warns: string[] = []
+
+        // Discovery must keep working even if snapshots cannot be written.
+        expect(() => dailyBackup(seeded(1), blocked, "2026-08-03", 14, { warn: (m) => warns.push(m) })).not.toThrow()
+        expect(warns.join(" ")).toMatch(/backup/i)
+        rmSync(dir, { recursive: true, force: true })
     })
 })
