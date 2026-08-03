@@ -215,7 +215,7 @@ npm run export:csv -- --out /tmp/check.csv
 echo "exit: $?"                                        # must be 0
 
 diff /tmp/check.csv data/github-repos.pre-sqlite.csv
-diff /tmp/check.csv data/github-repos.pre-sqlite.csv | grep -c '^<'   # expect: 8
+diff /tmp/check.csv data/github-repos.pre-sqlite.csv | grep -c '^[<>]'   # expect: 0
 wc -l /tmp/check.csv                                   # must stay above deploy.sh's 7000 floor
 ```
 
@@ -223,16 +223,20 @@ wc -l /tmp/check.csv                                   # must stay above deploy.
 
 1. `verifyImport` reported **0 mismatches** in step 6 — it compares field *values* across all
    13 exported columns of every row; and
-2. `diff` shows **exactly 8 changed lines** — the 8 legacy short rows, which stop after
-   `language`, gaining their trailing commas. That is a *byte* difference with no value
-   difference.
+2. `diff` reports the files are **identical — 0 changed lines**.
 
-These are not contradictory, and neither one substitutes for the other. A byte-level
-comparison alone would go red for benign reasons (`csvEscape` quotes only when required, so
-an unnecessarily quoted source field round-trips to different bytes with the same value) —
-and an operator who learns to wave a red check through is the actual risk here. A
-5,716-row real sample with no short rows exports **byte-identical** to its source, so
-"8 lines, all short rows" is a precise expectation, not a fuzzy one.
+Measured against the real corpus on 2026-08-03: all 7,455 rows carry the full 13 fields, so
+the round-trip is byte-for-byte identical. An earlier draft of this runbook predicted "8
+changed lines" from the 8 rows with an **empty `stars` value** — those rows are *not* short,
+and that expectation was wrong. Verified end-to-end on a copy of the live CSV before cutover:
+migrate → export → `diff` → `Files are identical`.
+
+Both checks are still needed and neither substitutes for the other. A byte comparison alone
+can go red for benign reasons (`csvEscape` quotes only when required, so an unnecessarily
+quoted source field round-trips to different bytes with the same value) — and an operator who
+learns to wave a red check through is the actual risk here. If a future corpus does acquire
+short rows, expect one changed line per short row and confirm each against `verifyImport`
+reporting 0 mismatches.
 
 **Anything else — a different count, a diff that touches a full-length row, a nonzero exit —
 stop and roll back (case A below).** Nothing has been lost at this point:
