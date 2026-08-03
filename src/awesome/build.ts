@@ -154,6 +154,16 @@ export function buildAllPages(ds: Dataset, content: Content = realContent): Map<
     return files
 }
 
+// The publish is destructive: cleanGeneratedDir deletes every generated markdown file and
+// deploy.sh then commits and pushes the result to a PUBLIC repo. A dataset that lost its rows
+// therefore publishes a deletion rather than failing. Guard before anything is written.
+// Shrink detection lives in exportCsv's ratio guard, which works on structured data.
+export function assertPublishable(ds: Dataset): void {
+    if (ds.tools.length === 0) {
+        throw new Error("Refusing to publish: dataset is empty (0 tools) — check the CSV export")
+    }
+}
+
 async function cleanGeneratedDir(dir: string): Promise<void> {
     let entries: string[]
     try {
@@ -190,6 +200,7 @@ async function main(): Promise<void> {
     const csvPath = join(process.cwd(), "data", "github-repos.csv")
     const records = await loadRepoRecords(csvPath)
     const ds = buildDataset(records)
+    assertPublishable(ds)
     const files = buildAllPages(ds)
     await writeOut(outDir, files)
     console.log(`Wrote ${files.size} files to ${outDir} ` +

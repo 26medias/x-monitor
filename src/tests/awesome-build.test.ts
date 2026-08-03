@@ -1,6 +1,6 @@
 // src/tests/awesome-build.test.ts
 import { describe, it, expect } from "vitest"
-import { buildAllPages } from "../awesome/build.ts"
+import { buildAllPages, assertPublishable } from "../awesome/build.ts"
 import type { Dataset, AwesomeRepo } from "../awesome/data.ts"
 import { BANNER } from "../awesome/render.ts"
 import { DOMAINS, REPO_TYPES, SUBDOMAINS_BY_DOMAIN, type Domain, type RepoType } from "../schema.ts"
@@ -85,5 +85,21 @@ describe("buildAllPages", () => {
         expect(files.get("domains/code.md")!).not.toContain("awesome-x")
         expect(files.get("resource-lists.md")!).toContain("awesome-x")
         expect(files.get("by-target.md")!).not.toContain("gamma")
+    })
+})
+
+const emptyDataset = (): Dataset => ({ tools: [], resourceLists: [] })
+const datasetWith = (n: number): Dataset => ({
+    tools: Array.from({ length: n }, (_, i) => repo({ name: `r${i}` })),
+    resourceLists: [],
+})
+
+describe("assertPublishable", () => {
+    it("refuses to publish an empty dataset", () => {
+        // cleanGeneratedDir deletes the generated markdown, and deploy.sh then commits
+        // and pushes the result to a PUBLIC repo — so an empty dataset publishes a
+        // deletion. Guard runs before any file is touched.
+        expect(() => assertPublishable({ ...emptyDataset(), tools: [] })).toThrow(/empty/i)
+        expect(() => assertPublishable(datasetWith(10))).not.toThrow()
     })
 })

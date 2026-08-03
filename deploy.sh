@@ -7,6 +7,18 @@ cd "$SCRIPT_DIR"
 BUCKET="gs://gh-ai.leap-forward.ca"
 AWESOME_DIR="$SCRIPT_DIR/../awesome-ai-repos"
 
+# --- 0. Export the CSV from SQLite (the source of truth) ---
+# Both public artifacts — the markdown catalog and the uploaded CSV — must come from
+# identical bytes, so the export runs before the build, not alongside it.
+echo "Exporting CSV from SQLite..."
+npm run export:csv -- --out data/github-repos.csv
+
+lines=$(wc -l < data/github-repos.csv)
+if [ "$lines" -lt 7000 ]; then
+    echo "ERROR: exported CSV has only $lines lines — refusing to publish." >&2
+    exit 1
+fi
+
 # --- 1. Rebuild the GitHub catalog from the current CSV ---
 echo "Rebuilding awesome-ai-repos markdown..."
 npm run --silent build:awesome -- --out "$AWESOME_DIR"
