@@ -8,6 +8,7 @@
         "discover": "tsx src/discover-repos.ts",
         "reclassify": "tsx src/reclassify.ts",
         "recheck": "tsx src/recheck-stars.ts",
+        "migrate:sqlite": "tsx src/migrate-to-sqlite.ts",
         "build:awesome": "tsx src/awesome/build.ts",
         "test": "vitest run",
         "test:watch": "vitest",
