@@ -68,6 +68,7 @@ describe("rowToRecord", () => {
             stats_checked_at: NOW,
             missing_since: null,
             gone_at: null,
+            last_attempt_at: null,
         }
         const rec = rowToRecord(dbRow)
         expect(rec.stars).toBe("")

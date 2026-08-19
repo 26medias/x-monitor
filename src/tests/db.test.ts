@@ -161,10 +161,10 @@ describe("migrationFor", () => {
         // whatever the version was — and on a restored v1 snapshot under v3 code that
         // migration stamped the store "v3" without the v3 column.
         expect(migrationFor(1)).toContain("migrate:history")
+        expect(migrationFor(1)).toContain("migrate:attempts")
+        expect(migrationFor(2)).toContain("migrate:attempts")
+        expect(migrationFor(2)).not.toContain("migrate:history")
         expect(migrationFor(undefined)).toContain("migrate:sqlite")
-        // A version with no known upgrade path must say so rather than naming a migration
-        // that would not apply — the old message named migrate:history unconditionally.
-        expect(migrationFor(2)).toMatch(/no migration/)
     })
 
     it("refuses to invent a migration for a version it does not know", () => {

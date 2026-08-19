@@ -38,9 +38,15 @@ const ok = (stars = 80, forks = 4): StatsResult => ({
 })
 
 describe("patchFor", () => {
-    it("writes no timestamp on a transient failure so the row retries first next run", () => {
-        expect(patchFor(row(), { kind: "transient", status: 500 }, NOW)).toBeNull()
-        expect(patchFor(row(), { kind: "rate-limited", remaining: 0 }, NOW)).toBeNull()
+    it("records when we asked on an indeterminate result, and nothing else", () => {
+        // NOT stats_checked_at: that must keep meaning "the stats were read", or
+        // coverage_checked starts claiming reads that never happened. And NOT nothing at
+        // all: an untouched row leads the staleness ordering forever.
+        for (const r of [{ kind: "transient", status: 500 }, { kind: "rate-limited", remaining: 0 }] as const) {
+            expect(patchFor(row(), r, NOW)).toEqual({ last_attempt_at: NOW })
+        }
+        // auth-failed alone still writes nothing: the run aborts, and a bad token says
+        // nothing whatsoever about any repo.
         expect(patchFor(row(), { kind: "auth-failed" }, NOW)).toBeNull()
     })
 

@@ -3,7 +3,7 @@ import { describe, it, expect } from "vitest"
 import type { DatabaseSync } from "node:sqlite"
 import { openDb } from "../db.ts"
 import { HISTORY_TABLE, REPOS_SCHEMA } from "../schema-sql.ts"
-import { applyUpdates, latestHistory, selectStaleRepos } from "../stats-repo.ts"
+import { applyUpdates, latestHistory, readDeathWindow, selectStaleRepos } from "../stats-repo.ts"
 
 const NOW = "2026-08-03T12:00:00.000Z"
 
@@ -13,6 +13,7 @@ interface SeedRepo {
     stats_checked_at?: string | null
     missing_since?: string | null
     gone_at?: string | null
+    last_attempt_at?: string | null
     language?: string
 }
 
@@ -21,8 +22,8 @@ function dbWith(rows: SeedRepo[]): DatabaseSync {
     const db = openDb(":memory:", { create: true })
     db.exec(REPOS_SCHEMA)
     const stmt = db.prepare(`
-        INSERT INTO repos (id, repo_author, repo_name, repo_url, language, created_at, stats_checked_at, missing_since, gone_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO repos (id, repo_author, repo_name, repo_url, language, created_at, stats_checked_at, missing_since, gone_at, last_attempt_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     for (const r of rows) {
         stmt.run(
@@ -35,6 +36,7 @@ function dbWith(rows: SeedRepo[]): DatabaseSync {
             r.stats_checked_at ?? null,
             r.missing_since ?? null,
             r.gone_at ?? null,
+            r.last_attempt_at ?? null,
         )
     }
     return db
@@ -48,6 +50,34 @@ describe("selectStaleRepos", () => {
             { id: 3, stats_checked_at: "2026-07-01T00:00:00.000Z" },
         ])
         expect(selectStaleRepos(db, 3, NOW).map((r) => r.id)).toEqual([2, 3, 1])
+    })
+
+    it("orders by when a row was last TOUCHED, read or merely attempted", () => {
+        // A failed attempt has to move the row, or it leads the queue forever. Ordering by
+        // COALESCE(stats_checked_at, last_attempt_at) is not enough: for a row that was ever
+        // read, the non-null stats_checked_at hides last_attempt_at completely, so a repo
+        // that succeeded once and then fails permanently sits at the head on EVERY run.
+        const db = dbWith([
+            { id: 1, stats_checked_at: null, last_attempt_at: null },
+            { id: 2, stats_checked_at: null, last_attempt_at: "2026-08-19T12:00:00.000Z" },
+            { id: 3, stats_checked_at: "2026-08-01T00:00:00.000Z", last_attempt_at: null },
+            { id: 4, stats_checked_at: "2026-08-01T00:00:00.000Z", last_attempt_at: "2026-08-19T12:00:00.000Z" },
+            { id: 5, stats_checked_at: "2026-08-19T11:00:00.000Z", last_attempt_at: null },
+        ])
+        // never touched, then the genuinely stalest read, then by most recent touch.
+        expect(selectStaleRepos(db, 5, NOW).map((r) => r.id)).toEqual([1, 3, 5, 2, 4])
+    })
+
+    it("does not let a recent attempt hide a genuinely stale read", () => {
+        // The mirror of the above: attempting a row must not make it look freshly READ.
+        // Only stats_checked_at means "we have the data", and coverage counts that alone.
+        const db = dbWith([
+            { id: 1, stats_checked_at: "2026-08-01T00:00:00.000Z", last_attempt_at: "2026-08-19T12:00:00.000Z" },
+            { id: 2, stats_checked_at: "2026-08-02T00:00:00.000Z", last_attempt_at: null },
+        ])
+        // id 1 was touched more recently, so it yields to id 2 — but its stats_checked_at is
+        // still 2026-08-01, so coverage still reports it as unread.
+        expect(selectStaleRepos(db, 2, NOW).map((r) => r.id)).toEqual([2, 1])
     })
 
     it("demotes goned repos to weekly rather than excluding them", () => {
@@ -167,5 +197,34 @@ describe("applyUpdates", () => {
         // Asserting "not 80" would also pass if the row vanished; assert the seeded value survived.
         expect(db.prepare("SELECT stars FROM repos WHERE id=1").get()).toMatchObject({ stars: null })
         expect(db.prepare(`SELECT count(*) c FROM ${HISTORY_TABLE}`).get()).toMatchObject({ c: 0 })
+    })
+})
+
+describe("readDeathWindow", () => {
+    const NOW_ISO = "2026-08-19T12:00:00.000Z"
+
+    it("counts deaths inside the window, and a population that includes them", () => {
+        // The denominator counts live rows PLUS deaths inside the window. A live-only
+        // denominator shrinks as the numerator grows, so the budget loosens in proportion
+        // to how badly it is already failing; a frozen count(*) never shrinks, so a corpus
+        // half consumed by a runaway is protected at twice the stated rate.
+        const db = dbWith([
+            { id: 1 },
+            { id: 2 },
+            { id: 3, gone_at: "2026-08-18T00:00:00.000Z" },
+            { id: 4, gone_at: "2026-08-17T00:00:00.000Z" },
+            { id: 5, gone_at: "2026-07-01T00:00:00.000Z" },
+        ])
+        expect(readDeathWindow(db, NOW_ISO, "-7 days")).toEqual({ recent: 2, population: 4 })
+    })
+
+    it("uses ISO_OFFSET_SQL, so a death just outside the window stays outside", () => {
+        // datetime() renders "2026-08-12 12:00:00", and since 'T' sorts after ' ', every
+        // ISO timestamp on that date compares greater — a death six hours too old would be
+        // counted as inside, inflating the spend and suppressing legitimate deaths.
+        const db = dbWith([{ id: 1, gone_at: "2026-08-12T06:00:00.000Z" }])
+        expect(readDeathWindow(db, NOW_ISO, "-7 days").recent).toBe(0)
+        const inside = dbWith([{ id: 1, gone_at: "2026-08-12T18:00:00.000Z" }])
+        expect(readDeathWindow(inside, NOW_ISO, "-7 days").recent).toBe(1)
     })
 })

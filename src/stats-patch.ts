@@ -16,6 +16,14 @@ import type { StatsResult } from "./gh-stats.ts"
 import type { HistoryRow, RepoRow } from "./schema-sql.ts"
 
 /** The only columns the refresher may write. Everything else is owned by discover/the LLM. */
+/**
+ * The refresher's own bookkeeping. Deliberately NOT part of `GITHUB_OWNED`: that list is a
+ * security boundary — the LLM-owned columns are unreachable through this path even if a
+ * caller smuggles extra keys past the type — and diluting it with scheduling state would
+ * make the boundary mean less. Both lists are still compile-checked into `StatsPatch`.
+ */
+export const REFRESHER_OWNED = ["last_attempt_at"] as const
+
 export const GITHUB_OWNED = [
     "stars",
     "forks",
@@ -32,7 +40,9 @@ export const GITHUB_OWNED = [
  * = clear it. The distinction matters: `missing_since: null` resurrects a repo, while
  * omitting the key preserves whatever is stored.
  */
-export type StatsPatch = Partial<Pick<RepoRow, (typeof GITHUB_OWNED)[number]>>
+export type StatsPatch = Partial<
+    Pick<RepoRow, (typeof GITHUB_OWNED)[number] | (typeof REFRESHER_OWNED)[number]>
+>
 
 /** Everything about a stored row that the patch decision actually depends on. */
 export interface RepoStateForPatch {
@@ -117,7 +127,17 @@ export function patchFor(row: RepoStateForPatch, result: StatsResult, nowIso: st
         return { stats_checked_at: nowIso }
     }
 
-    // rate-limited, auth-failed, transient: our fault or the network's, not the repo's.
+    if (result.kind === "rate-limited" || result.kind === "transient") {
+        // We asked and got no answer about the repo. Recording WHEN we asked is what stops
+        // the row leading the staleness ordering forever, and it is deliberately a separate
+        // column from `stats_checked_at`, which must keep meaning "the stats were read" so
+        // that `coverage_checked` cannot claim a read that never happened.
+        return { last_attempt_at: nowIso }
+    }
+
+    // auth-failed: nothing was learned, and the run aborts anyway.
+    const exhaustive: "auth-failed" = result.kind
+    void exhaustive
     return null
 }
 

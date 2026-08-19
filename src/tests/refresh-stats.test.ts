@@ -27,6 +27,8 @@ const okResult = (stars: number, forks = 4, fullName = "a/b"): StatsResult => ({
 })
 
 interface Over {
+    deathWindow?: RefreshDeps["deathWindow"]
+    thresholds?: RefreshDeps["thresholds"]
     results?: StatsResult[]
     select?: RefreshDeps["select"]
     latest?: RefreshDeps["latest"]
@@ -62,6 +64,8 @@ function deps(over: Over = {}): RefreshDeps {
         deadlineMs: over.deadlineAfter ?? 3_600_000,
         coverage: () => ({ coverage_checked: 1, coverage_total: 2 }),
         historyRowsTotal: () => 0,
+        deathWindow: over.deathWindow ?? (() => ({ recent: 0, population: 10_000 })),
+        thresholds: over.thresholds,
         delayMs: 0,
         dryRun: over.dryRun ?? false,
         limit: over.limit,
@@ -69,12 +73,16 @@ function deps(over: Over = {}): RefreshDeps {
 }
 
 describe("runRefresh", () => {
-    it("writes nothing and exits non-zero when most fetches fail", async () => {
+    it("writes no stats and exits non-zero when most fetches fail", async () => {
         const apply = vi.fn()
         const { exitCode } = await runRefresh(deps({ results: Array(10).fill({ kind: "transient", status: 500 }), apply }))
-        // A flapping uplink must never be able to rewrite the corpus.
+        // A flapping uplink must never be able to rewrite the corpus...
         expect(exitCode).not.toBe(0)
-        expect(apply).not.toHaveBeenCalled()
+        const [written] = apply.mock.calls[0] as [{ patch: Record<string, unknown> }[]]
+        expect(written.every((u) => Object.keys(u.patch).join() === "last_attempt_at")).toBe(true)
+        // ...but it must still record that we ASKED, or every one of these rows keeps a
+        // null sort key, leads the queue again next hour, and the run repeats forever.
+        expect(written).toHaveLength(10)
     })
 
     it("aborts immediately on auth-failed without writing", async () => {
@@ -85,11 +93,58 @@ describe("runRefresh", () => {
         expect(summary.stopped_reason).toBe("auth-failed")
     })
 
-    it("stops on an exhausted rate limit instead of sleeping, keeping what it already has", async () => {
+    it("stops on the SECOND rate limit instead of sleeping, keeping what it already has", async () => {
+        // Genuine exhaustion produces one on every subsequent row, so the second arrives
+        // immediately. One alone is far more likely to be a middlebox answering for a
+        // single repo path — and breaking on that let one repo stop the whole sweep, which,
+        // since an aborted run writes nothing, it then did every hour forever.
         const apply = vi.fn()
-        await runRefresh(deps({ results: [okResult(80), okResult(5), { kind: "rate-limited", remaining: 0 }], apply }))
-        expect(apply).toHaveBeenCalled()
-        expect(apply.mock.calls[0][0]).toHaveLength(2)
+        const limited = { kind: "rate-limited", remaining: 0 } as StatsResult
+        const { summary } = await runRefresh(
+            deps({ results: [okResult(80), limited, okResult(5), limited, okResult(9)], apply }),
+        )
+        expect(summary.stopped_reason).toBe("rate-limited")
+        // Stopped at the second one, so the fifth repo was never attempted.
+        expect(summary.checked).toBe(4)
+        const [written] = apply.mock.calls[0] as [{ patch: Record<string, unknown> }[]]
+        // Both throttled rows still recorded that we asked, including the one that stopped
+        // the run — without that the row keeps a null sort key and leads the queue forever.
+        expect(written).toHaveLength(4)
+        expect(written.filter((u) => Object.keys(u.patch).join() === "last_attempt_at")).toHaveLength(2)
+    })
+
+    it("keeps reporting errors through a total outage, so the failure stays visible", async () => {
+        // THE regression that nearly shipped. `errors++` used to live in the
+        // `patch === null` branch; once indeterminate results started returning a patch
+        // (to record when we asked), that branch stopped firing — and a total network
+        // outage would have reported errors 0 with rows "updated", i.e. the exact
+        // invisible-failure shape the whole change exists to prevent.
+        const { summary } = await runRefresh(deps({ results: Array(10).fill({ kind: "transient", status: null }) }))
+        expect(summary.errors).toBe(10)
+        expect(summary.updated).toBe(0)
+        expect(summary.attempts_recorded).toBe(10)
+    })
+
+    it("still writes when every result is rate-limited", async () => {
+        // Item A depends on this and nothing else pins it: when the breaker still aborted,
+        // the attempt was recorded and then thrown away with the batch, so the row was
+        // re-attempted from scratch forever. Anyone reverting that makes the whole attempt
+        // mechanism inert with no other test failing.
+        const apply = vi.fn()
+        const { exitCode } = await runRefresh(
+            deps({ results: Array(3).fill({ kind: "rate-limited", remaining: 0 }), apply }),
+        )
+        expect(exitCode).not.toBe(0)
+        expect(apply).toHaveBeenCalledOnce()
+        const [written] = apply.mock.calls[0] as [{ patch: Record<string, unknown> }[]]
+        expect(written.every((u) => u.patch.last_attempt_at !== undefined)).toBe(true)
+    })
+
+    it("does not let a single rate limit stop the run", async () => {
+        const limited = { kind: "rate-limited", remaining: 4999 } as StatsResult
+        const { summary } = await runRefresh(deps({ results: [okResult(80), limited, ...Array(8).fill(okResult(5))] }))
+        expect(summary.stopped_reason).toBeNull()
+        expect(summary.checked).toBe(10)
     })
 
     it("caps the slice and reports when the cap bound", async () => {
@@ -204,7 +259,19 @@ describe("runRefresh", () => {
             "gone",
             "blocked",
             "forbidden",
-            "lethal",
+            "lethal_rows",
+            "guards",
+            "deaths_written",
+            "deaths_capped",
+            "deaths_7d",
+            "death_budget",
+            "death_budget_remaining",
+            "death_budget_warn",
+            "death_budget_exhausted",
+            "tracked_total",
+            "ok",
+            "attempts_recorded",
+            "thresholds",
             "resurrected",
             "renamed",
             "errors",
@@ -307,8 +374,8 @@ describe("runRefresh: the lethal-rate guard", () => {
         const results = [...Array(20).fill(notFound()), ...Array(80).fill(okResult(80))]
         const { exitCode, summary } = await runRefresh(deps({ results, apply, select: selectWith(20, 100) }))
 
-        expect(summary.stopped_reason).toBe("lethal-rate")
-        expect(summary.lethal_refused).toBe(true)
+        expect(summary.guards).toContain("lethal-rate")
+        expect(summary.guards).toContain("lethal-rate")
         expect(exitCode).not.toBe(0)
 
         const [written] = apply.mock.calls[0] as [{ id: number; patch: Record<string, unknown> }[]]
@@ -335,15 +402,15 @@ describe("runRefresh: the lethal-rate guard", () => {
         const { summary } = await runRefresh(deps({ results, select: selectWith(5, 50) }))
         expect(summary.gone).toBe(5)
         expect(summary.blocked).toBe(5)
-        expect(summary.lethal).toBe(5)
-        expect(summary.lethal_refused).toBe(false)
+        expect(summary.lethal_rows).toBe(5)
+        expect(summary.guards).not.toContain("lethal-rate")
     })
 
     it("holds both thresholds exactly at the boundary", async () => {
         const trip = async (deaths: number, total: number) => {
             const results = [...Array(deaths).fill(notFound()), ...Array(total - deaths).fill(okResult(80))]
             const { summary } = await runRefresh(deps({ results, select: selectWith(deaths, total) }))
-            return summary.lethal_refused
+            return (summary.guards as string[]).includes("lethal-rate")
         }
         // Exactly 10% is not "more than 10%".
         expect(await trip(10, 100)).toBe(false)
@@ -435,9 +502,12 @@ describe("runRefresh: blocked repositories", () => {
         ]
         const { exitCode, summary } = await runRefresh(deps({ results, apply, select: selectWithDying(9, 100) }))
 
-        expect(summary.stopped_reason).toBe("breaker")
-        expect(summary.lethal).toBe(9)
-        expect(summary.lethal_refused).toBe(true)
+        expect(summary.guards).toContain("breaker")
+        // The lethal guard itself did NOT fire — 9 is under MIN_LETHAL_COUNT. The breaker
+        // is what suppressed these deaths, which is the whole point of the test.
+        expect(summary.guards).not.toContain("lethal-rate")
+        expect(summary.lethal_rows).toBe(9)
+        expect(summary.deaths_written).toBe(0)
         expect(exitCode).not.toBe(0)
         const [written] = apply.mock.calls[0] as [{ patch: Record<string, unknown> }[]]
         expect(written).toHaveLength(100)
@@ -451,7 +521,7 @@ describe("runRefresh: blocked repositories", () => {
         const { summary } = await runRefresh(
             deps({ results, select: selectWithDying(20, 100), dryRun: true }),
         )
-        expect(summary.lethal_refused).toBe(true)
+        expect(summary.guards).toContain("lethal-rate")
         // 80 ok rows insert history; the 20 neutralised rows contribute nothing.
         expect(summary.history_rows).toBe(80)
     })
@@ -514,6 +584,7 @@ interface FakeRow {
     stats_checked_at: string | null
     missing_since: string | null
     gone_at: string | null
+    last_attempt_at: string | null
 }
 
 async function sweepRepeatedly(opts: {
@@ -527,15 +598,16 @@ async function sweepRepeatedly(opts: {
      */
     hoursPerRun?: number
     respond: (id: number, run: number) => StatsResult
-}): Promise<{ rows: FakeRow[]; exitCodes: number[]; stampedEver: number }> {
+}): Promise<{ rows: FakeRow[]; exitCodes: number[]; readEver: number }> {
     const hours = opts.hoursPerRun ?? 1
     const rows: FakeRow[] = Array.from({ length: opts.rows }, (_, i) => ({
         id: i + 1,
         stats_checked_at: null,
         missing_since: null,
         gone_at: null,
+        last_attempt_at: null,
     }))
-    const stamped = new Set<number>()
+    const everRead = new Set<number>()
     const exitCodes: number[] = []
 
     for (let run = 0; run < opts.runs; run++) {
@@ -546,12 +618,9 @@ async function sweepRepeatedly(opts: {
         // then oldest check, then id — so an unstamped row is permanently first in line.
         const selected = rows
             .filter((r) => r.gone_at === null || Date.parse(r.stats_checked_at ?? "") < weekAgo)
-            .sort(
-                (a, b) =>
-                    Number(a.stats_checked_at !== null) - Number(b.stats_checked_at !== null) ||
-                    (a.stats_checked_at ?? "").localeCompare(b.stats_checked_at ?? "") ||
-                    a.id - b.id,
-            )
+            // Mirrors SELECT_STALE_SQL: last TOUCHED ascending, so a merely-attempted row
+            // moves to the back while still counting as unread.
+            .sort((a, b) => touchedAt(a).localeCompare(touchedAt(b)) || a.id - b.id)
             .slice(0, opts.slice)
 
         const { exitCode } = await runRefresh({
@@ -565,7 +634,8 @@ async function sweepRepeatedly(opts: {
                     for (const [k, v] of Object.entries(u.patch)) {
                         if (k in row) (row as unknown as Record<string, unknown>)[k] = v
                     }
-                    if (u.patch.stats_checked_at != null) stamped.add(u.id)
+                    // READ, not merely asked. An attempt must never satisfy this.
+                    if (u.patch.stats_checked_at != null) everRead.add(u.id)
                 }
                 return { rowsUpdated: updates.length, historyInserted: 0, historyTouched: 0 }
             },
@@ -575,38 +645,64 @@ async function sweepRepeatedly(opts: {
             deadlineMs: 3_600_000,
             coverage: () => ({ coverage_checked: 0, coverage_total: opts.rows }),
             historyRowsTotal: () => 0,
+            deathWindow: () => ({ recent: 0, population: 10_000 }),
             delayMs: 0,
             limit: opts.slice,
         })
         exitCodes.push(exitCode)
     }
-    return { rows, exitCodes, stampedEver: stamped.size }
+    return { rows, exitCodes, readEver: everRead.size }
+}
+
+/** When a row was last touched at all — the real ORDER BY, in JS. */
+function touchedAt(r: FakeRow): string {
+    return (r.stats_checked_at ?? "") > (r.last_attempt_at ?? "") ? (r.stats_checked_at ?? "") : (r.last_attempt_at ?? "")
 }
 
 describe("runRefresh across consecutive sweeps", () => {
     it("eventually stamps every row even when one repo permanently refuses", async () => {
         // A repo the token can never read must not pin the head of the queue forever.
-        const { stampedEver } = await sweepRepeatedly({
+        const { readEver } = await sweepRepeatedly({
             rows: 30,
             runs: 3,
             slice: 10,
             respond: (id) => (id === 1 ? { kind: "forbidden", remaining: 9 } : okResult(80)),
         })
-        expect(stampedEver).toBe(30)
+        expect(readEver).toBe(30)
+    })
+
+    it("does not let a chronically throttled repo freeze the corpus", async () => {
+        // The last surviving route to the original outage. A repo permanently answering
+        // rate-limited sat at the head of the staleness order; the run broke on it at
+        // position 1, the breaker discarded everything, and the row kept a null sort key —
+        // so the identical one-fetch run repeated every hour, forever, reading nothing.
+        const { readEver, rows } = await sweepRepeatedly({
+            rows: 40,
+            runs: 4,
+            slice: 10,
+            respond: (id) => (id === 1 ? { kind: "rate-limited", remaining: 0 } : okResult(80)),
+        })
+        // Every OTHER row gets genuinely read...
+        expect(readEver).toBe(39)
+        // ...while the bad row is honestly recorded as attempted and never read, so
+        // coverage keeps telling the truth about it instead of counting it as covered.
+        const bad = rows.find((r) => r.id === 1)
+        expect(bad?.last_attempt_at).not.toBeNull()
+        expect(bad?.stats_checked_at).toBeNull()
     })
 
     it("keeps making progress while the lethal guard is refusing deaths", async () => {
         // The exact scenario that wedged: a middlebox takes out 11 repos of a 100-row
         // slice. The guard must refuse those deaths WITHOUT discarding the 89 healthy
         // rows, or nothing is ever stamped and the run repeats byte-for-byte forever.
-        const { stampedEver, rows, exitCodes } = await sweepRepeatedly({
+        const { readEver, rows, exitCodes } = await sweepRepeatedly({
             rows: 100,
             runs: 3,
             slice: 100,
             respond: (id) => (id <= 11 ? { kind: "blocked", remaining: 9, reason: "dmca" } : okResult(80)),
         })
         expect(exitCodes[0]).not.toBe(0)
-        expect(stampedEver).toBe(100)
+        expect(readEver).toBe(100)
         // The guard is still doing its job: not one of the 11 was marked for death.
         expect(rows.filter((r) => r.missing_since !== null || r.gone_at !== null)).toHaveLength(0)
     })
@@ -639,5 +735,96 @@ describe("runRefresh across consecutive sweeps", () => {
             respond: (id) => (id <= 5 ? { kind: "blocked", remaining: 9, reason: "dmca" } : okResult(80)),
         })
         expect(rows.filter((r) => r.gone_at !== null)).toHaveLength(5)
+    })
+})
+
+/* ── The rolling death budget ────────────────────────────────────── */
+
+describe("runRefresh: the cumulative death budget", () => {
+    const DEAD = "2026-08-01T00:00:00.000Z"
+    const notFound = (): StatsResult => ({ kind: "not-found", remaining: 4990 })
+    /** population 10_000 → warn budget 200, refuse budget 300. */
+    const win = (recent: number): RefreshDeps["deathWindow"] => () => ({ recent, population: 10_000 })
+    /** `dying` repos past the 24h window, in a slice big enough not to trip the per-run guard. */
+    const dying = (n: number, total: number): RefreshDeps["select"] =>
+        () => Array.from({ length: total }, (_, i) => staleRepo(i + 1, i < n ? { missing_since: DEAD } : {}))
+    const runWith = (deaths: number, total: number, recent: number) =>
+        runRefresh(
+            deps({
+                results: [...Array(deaths).fill(notFound()), ...Array(total - deaths).fill(okResult(80))],
+                select: dying(deaths, total),
+                deathWindow: win(recent),
+            }),
+        )
+
+    it("warns but writes every death while inside the refuse budget", async () => {
+        const { summary, exitCode } = await runWith(10, 400, 195)
+        expect(summary.deaths_written).toBe(10)
+        expect(summary.deaths_capped).toBe(0)
+        expect(summary.guards).toContain("cumulative-warn")
+        expect(summary.guards).not.toContain("cumulative-cap")
+        // Loud, but the deaths land: metering beats blocking, or the catalog keeps
+        // publishing repos that are genuinely dead.
+        expect(exitCode).not.toBe(0)
+    })
+
+    it("caps at the remaining budget rather than refusing outright", async () => {
+        // 295 already spent of 300, so exactly 5 more may land and the other 15 are held.
+        const { summary } = await runWith(20, 400, 295)
+        expect(summary.death_budget).toBe(300)
+        expect(summary.death_budget_remaining).toBe(5)
+        expect(summary.deaths_written).toBe(5)
+        expect(summary.deaths_capped).toBe(15)
+        expect(summary.guards).toContain("cumulative-cap")
+    })
+
+    it("does not fire on a quiet run just because the budget is spent", async () => {
+        // Otherwise every run for a whole window exits non-zero having refused nothing,
+        // which is precisely how an exit code stops meaning anything.
+        const { summary, exitCode } = await runWith(0, 400, 900)
+        expect(summary.death_budget_exhausted).toBe(true)
+        expect(summary.guards).toEqual([])
+        expect(exitCode).toBe(0)
+    })
+
+    it("writes the deaths it is most confident about first", async () => {
+        // Ordering by id alone is a fixed priority, not a queue: under saturation the
+        // low-id cohort wins the budget every run and high ids never die at all. Oldest
+        // missing_since drains, because a row deferred now outranks tomorrow's arrivals.
+        const apply = vi.fn()
+        // Padded with healthy repos so the breaker stays quiet: an all-404 slice is
+        // distrusted wholesale, and then there is nothing left for the cap to order.
+        // All three at least 24h before the run clock (2026-08-03T12:00Z), or they are not
+        // even eligible to die and the cap never sees more than one candidate — which is
+        // how this test passed while ordering by id alone.
+        const select: RefreshDeps["select"] = () => [
+            staleRepo(1, { missing_since: "2026-08-01T00:00:00.000Z" }),
+            staleRepo(2, { missing_since: "2026-07-28T00:00:00.000Z" }), // longest missing
+            staleRepo(3, { missing_since: "2026-07-30T00:00:00.000Z" }),
+            ...Array.from({ length: 17 }, (_, i) => staleRepo(i + 4)),
+        ]
+        await runRefresh(
+            deps({
+                results: [...Array(3).fill(notFound()), ...Array(17).fill(okResult(80))],
+                select,
+                apply,
+                deathWindow: win(299),
+            }),
+        )
+        const [written] = apply.mock.calls[0] as [{ id: number; patch: Record<string, unknown> }[]]
+        const died = written.filter((u) => u.patch.gone_at != null).map((u) => u.id)
+        expect(died).toEqual([2])
+    })
+
+    it("holds the refuse floor when the corpus is small", async () => {
+        // A pure rate would hand a 2,000-repo corpus a 60-row weekly budget.
+        const { summary } = await runRefresh(
+            deps({
+                results: [notFound(), ...Array(399).fill(okResult(80))],
+                select: dying(1, 400),
+                deathWindow: () => ({ recent: 0, population: 2_000 }),
+            }),
+        )
+        expect(summary.death_budget).toBe(200)
     })
 })

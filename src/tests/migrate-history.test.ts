@@ -16,6 +16,9 @@ function v1Db(): DatabaseSync {
     const db = openDb(":memory:", { create: true })
     db.exec(REPOS_SCHEMA)
     db.exec(`DROP TABLE ${HISTORY_TABLE}`)
+    // A real v1 store predates every later column, so the rewind must remove them too or
+    // the fixture quietly tests a shape that never existed.
+    db.exec("ALTER TABLE repos DROP COLUMN last_attempt_at")
     db.exec("PRAGMA user_version = 1")
     return db
 }
@@ -38,12 +41,10 @@ describe("migrateHistory", () => {
     })
 
     it("stamps exactly 2, never whatever the current schema version happens to be", () => {
-        // ⚠ LATENT GUARD. While SCHEMA_VERSION is still 2 the pinned literal and the
-        // constant are indistinguishable, so this test CANNOT fail today. It becomes a real
-        // instrument the moment the schema moves to 3 — which is exactly when the bug it
-        // guards would otherwise bite: stamping a v1 store "v3" without the v3 column, which
-        // openDb then accepts while refresh:stats dies hourly on the missing column.
-        expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(2)
+        // Now a live instrument: SCHEMA_VERSION is 3, so stamping the constant instead of
+        // the literal would mark this v1 store "v3" without the v3 column — which openDb
+        // then accepts, while refresh:stats dies hourly on the missing column.
+        expect(SCHEMA_VERSION).toBeGreaterThan(2)
         const db = v1Db()
         migrateHistory(db)
         expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 2 })

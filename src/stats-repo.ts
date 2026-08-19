@@ -42,7 +42,7 @@ const SELECT_STALE_SQL = `
 SELECT id, repo_author, repo_name, missing_since, gone_at, language
 FROM repos
 WHERE gone_at IS NULL OR stats_checked_at < ${ISO_OFFSET_SQL}
-ORDER BY stats_checked_at IS NOT NULL, stats_checked_at, id
+ORDER BY max(coalesce(stats_checked_at, ''), coalesce(last_attempt_at, '')), id
 LIMIT ?
 `
 
@@ -67,6 +67,36 @@ LIMIT 1
 export function latestHistory(db: DatabaseSync, repoId: number): HistoryRow | null {
     const row = db.prepare(LATEST_HISTORY_SQL).get(repoId) as unknown as HistoryRow | undefined
     return row ?? null
+}
+
+const DEATH_WINDOW_SQL = `
+SELECT count(*) FILTER (WHERE gone_at >= ${ISO_OFFSET_SQL}) AS recent,
+       count(*) FILTER (WHERE gone_at IS NULL OR gone_at >= ${ISO_OFFSET_SQL}) AS population
+FROM repos
+`
+
+/** Deaths recorded inside the window, and the population the budget is a share of. */
+export interface DeathWindow {
+    recent: number
+    population: number
+}
+
+/**
+ * Reads the rolling death window.
+ *
+ * The population deliberately counts live rows PLUS the ones that died inside the window,
+ * rather than live rows alone. `recent` and a live-only denominator are disjoint sets, so
+ * the budget would shrink as the numerator grew — the guard loosening in proportion to how
+ * badly it was already failing. A frozen `count(*)` has the opposite flaw: it never shrinks,
+ * so a corpus half consumed by a runaway would be protected at twice the stated rate.
+ *
+ * The cutoff goes through `ISO_OFFSET_SQL`, never `datetime()`, which renders
+ * "2026-08-12 10:00:00" — and since 'T' sorts after ' ', a death six hours OUTSIDE a 7-day
+ * window compares as inside it.
+ */
+export function readDeathWindow(db: DatabaseSync, nowIso: string, window: string): DeathWindow {
+    const row = db.prepare(DEATH_WINDOW_SQL).get(nowIso, window, nowIso, window) as unknown as DeathWindow
+    return { recent: Number(row.recent), population: Number(row.population) }
 }
 
 /** One repo's fully-decided outcome: what to write, and what history it implies. */

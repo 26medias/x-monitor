@@ -7,7 +7,7 @@ import { existsSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 
 /** Schema version stamped by the migration into `PRAGMA user_version`. */
-export const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 3
 
 /**
  * SQLite's datetime() emits "2026-07-27 12:00:00" — space separator, no milliseconds,
@@ -77,7 +77,8 @@ export function migrationFor(version: number | undefined): string {
         return "npm run migrate:sqlite (the store has not been created yet)"
     }
     const ladder: Record<number, string> = {
-        1: "npm run migrate:history",
+        1: "npm run migrate:history, then npm run migrate:attempts",
+        2: "npm run migrate:attempts",
     }
     return (
         ladder[version] ??

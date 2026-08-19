@@ -66,6 +66,11 @@ export interface HistoryRow {
  * `already-current` for it — only stores created before the history table need the
  * upgrade path.
  *
+ * `last_attempt_at` is when a repo was last *asked about* with no determinate answer
+ * (rate-limited or transient), as opposed to `stats_checked_at`, which means the stats were
+ * actually READ. Keeping them separate is what lets selection demote a failing row without
+ * `coverage_checked` claiming a read that never happened.
+ *
  * ⚠ Keep every column's comment on the column's OWN line. `ALTER TABLE ... DROP COLUMN`
  * re-parses this stored text, and a standalone comment line above a dropped column is left
  * dangling, failing with "incomplete input" — which would break the down-migration that is
@@ -94,11 +99,12 @@ CREATE TABLE repos (
     archived        TEXT,                     -- 'true' | 'false' | '' — matches is_resource_list's public convention
     stats_checked_at TEXT,
     missing_since   TEXT,
-    gone_at         TEXT
+    gone_at         TEXT,
+    last_attempt_at TEXT                    -- when we last ASKED and got no answer; see note above
 );
 CREATE UNIQUE INDEX repos_url_unique ON repos (lower(repo_url));
 ${HISTORY_SCHEMA}
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 `
 
 /** A row as stored. `RepoRecord` (13 all-string fields) is the export contract. */
@@ -124,6 +130,7 @@ export interface RepoRow {
     stats_checked_at: string | null
     missing_since: string | null
     gone_at: string | null
+    last_attempt_at: string | null
 }
 
 /**

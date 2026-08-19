@@ -26,7 +26,15 @@ import { fetchRepoStats, type StatsResult } from "./gh-stats.ts"
 import { Logger } from "./log.ts"
 import { HISTORY_TABLE, type HistoryRow } from "./schema-sql.ts"
 import { historyAction, patchFor, type HistoryAction, type StatsPatch } from "./stats-patch.ts"
-import { applyUpdates, latestHistory, selectStaleRepos, type RepoUpdate, type StaleRepo } from "./stats-repo.ts"
+import {
+    applyUpdates,
+    latestHistory,
+    readDeathWindow,
+    selectStaleRepos,
+    type DeathWindow,
+    type RepoUpdate,
+    type StaleRepo,
+} from "./stats-repo.ts"
 
 /** Hard ceiling on one run's slice, whatever the corpus grows to. */
 export const SLICE_CAP = 1000
@@ -38,21 +46,45 @@ const RUNS_PER_DAY = 24
 const MIN_OK_RATE = 0.5
 
 /**
- * Above this share of attempted rows ending in a death sentence, the run writes nothing.
- *
- * The 50% breaker is the wrong instrument for this: it lets 49% of a slice be marked dead
- * and still exit 0, green, with no signal anywhere. Real takedowns and deletions arrive as
- * a trickle against a 393-row slice, so a burst is far more likely to be a middlebox, a
- * token change or an API incident than 40 repos genuinely dying in one hour.
+ * Every guard threshold, injected so a supervised cutover can loosen one for a few runs
+ * without editing source on the appliance — and so the armed values can be echoed into the
+ * summary, without which a journal line from a loosened run is indistinguishable from a
+ * normal one and the exercise is unauditable afterwards.
  */
-const MAX_LETHAL_RATE = 0.1
+export interface Thresholds {
+    /** Share of a slice that may be sentenced to death before the per-run guard fires. */
+    maxLethalRate: number
+    /** ...but only once this many rows are involved; on a tiny slice one death is 20%. */
+    minLethalCount: number
+    cumulativeWindow: string
+    warnRate: number
+    warnFloor: number
+    refuseRate: number
+    refuseFloor: number
+}
 
 /**
- * ...but only once enough rows are involved to mean anything. On a `--limit 5` run a
- * single takedown is 20%, and blocking the whole write over one row costs more than it
- * saves — those rows stay recoverable through the `ok` resurrection path either way.
+ * The refuse tier is NOT a catastrophe tripwire.
+ *
+ * Because a tripped run CAPS rather than refuses, and the window rolls, whatever it allows
+ * is what a runaway gets — every window, forever. It is the permanent unattended erasure
+ * entitlement. At 5% that was 473 repos a week against a plausible true death rate of
+ * 1.8-18 a week; at 3% it is 284. Tightening costs almost nothing precisely because capping
+ * meters legitimate deaths rather than blocking them: a real 300-death event still lands in
+ * full, roughly three days later.
+ *
+ * The warn tier writes everything and only flags. Retune it once three clean weeks of
+ * `deaths_7d` exist — that number has never been measured on a healthy corpus.
  */
-const MIN_LETHAL_COUNT = 10
+export const DEFAULT_THRESHOLDS: Thresholds = {
+    maxLethalRate: 0.1,
+    minLethalCount: 10,
+    cumulativeWindow: "-7 days",
+    warnRate: 0.02,
+    warnFloor: 150,
+    refuseRate: 0.03,
+    refuseFloor: 200,
+}
 
 /** Pause between sequential fetches. Bursting approaches GitHub's secondary limit. */
 const FETCH_DELAY_MS = 150
@@ -107,6 +139,10 @@ export interface RefreshDeps {
     coverage(nowIso: string): Coverage
     /** Total rows in `repo_stats_history`, for the growth signal. */
     historyRowsTotal(): number
+    /** Deaths recorded inside the rolling window, and the population they are a share of. */
+    deathWindow(nowIso: string, window: string): DeathWindow
+    /** Guard thresholds; defaults to `DEFAULT_THRESHOLDS`. */
+    thresholds?: Thresholds
     /** Pause between fetches; 0 disables it. Defaults to 150 ms. */
     delayMs?: number
     /** `--limit`: overrides the computed slice. */
@@ -116,7 +152,17 @@ export interface RefreshDeps {
 }
 
 /** Why the fetch loop stopped early, or why nothing was written. */
-type StoppedReason = "auth-failed" | "rate-limited" | "deadline" | "breaker" | "lethal-rate" | null
+/**
+ * Why FETCHING stopped — never why a write was refused.
+ *
+ * The two were one nullable field, assigned only when still null, so a lethal trip after a
+ * deadline was invisible in the one line an operator reads. Write-guards now report through
+ * `guards`, which is a list precisely because several can fire at once.
+ */
+type StoppedReason = "auth-failed" | "rate-limited" | "deadline" | null
+
+/** Every write-guard that fired. `guards != []` is the whole triage. */
+type Guard = "breaker" | "lethal-rate" | "cumulative-warn" | "cumulative-cap"
 
 function sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms))
@@ -177,6 +223,18 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
     let renamed = 0
     let rateRemaining: number | null = null
     let stoppedReason: StoppedReason = null
+    // Counted per run, not consecutively: genuine quota exhaustion produces one on every
+    // subsequent row, so the second arrives immediately, while a middlebox answering 403/429
+    // for one repo path produces one and then the next row succeeds. Breaking on the first
+    // let a single repo stop the entire sweep — and since an aborted run wrote nothing, that
+    // repo kept a null sort key and did it again every hour.
+    let rateLimitedSeen = 0
+    // Kept for the cap's ordering: the stored first-sighting time, which a confirming patch
+    // does not change. Ordering by it means "the deaths we are most confident about" and,
+    // crucially, it DRAINS — a row deferred this run is older than next run's arrivals, so
+    // it rises. Ordering by `id` alone is a fixed priority, not a queue: under saturation
+    // the low-id cohort wins the budget every run and high-id repos never die at all.
+    const missingSinceById = new Map<number, string | null>()
 
     for (const repo of stale) {
         if (attempted > 0 && delayMs > 0) await sleep(delayMs)
@@ -192,20 +250,18 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
             stoppedReason = "auth-failed"
             break
         }
-        if (result.kind === "rate-limited") {
-            errors++
-            rateRemaining = result.remaining
-            stoppedReason = "rate-limited"
-            break
-        }
+        if (result.kind === "rate-limited") rateLimitedSeen++
         if (result.kind !== "transient") rateRemaining = result.remaining
 
+        // Keyed off the RESULT, not off `patch === null`. Indeterminate results now produce
+        // a patch (they record when we asked), so keying off the patch would have silently
+        // zeroed `errors` — and a total outage would report errors 0 with coverage rising,
+        // destroying the one signal an operator actually has.
+        if (isIndeterminate(result.kind)) errors++
+
+        missingSinceById.set(repo.id, repo.missing_since)
         const patch = patchFor(repo, result, startedAt)
-        if (patch === null) {
-            // transient: leave the row completely untouched so staleness ordering
-            // retries it first next hour.
-            errors++
-        } else {
+        if (patch !== null) {
             if (result.kind === "blocked") blocked++
             if (result.kind === "forbidden") forbidden++
             let history: HistoryAction = { kind: "none" }
@@ -222,6 +278,12 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
             updates.push({ id: repo.id, patch, history })
         }
 
+        // After the push, so the row that triggered it still records that we asked.
+        if (rateLimitedSeen >= 2) {
+            stoppedReason = "rate-limited"
+            break
+        }
+
         // Checked on every path, including the transient one: a flapping uplink spends
         // 15s per fetch, so a run that only ever fails must still respect the deadline.
         if (Date.parse(deps.now()) - startMs >= deps.deadlineMs) {
@@ -230,20 +292,22 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
         }
     }
 
+    const th = deps.thresholds ?? DEFAULT_THRESHOLDS
+    const guards: Guard[] = []
+
     const rate = attempted === 0 ? 1 : okCount / attempted
     const breakerTripped = attempted > 0 && rate < MIN_OK_RATE
-    if (breakerTripped && stoppedReason === null) stoppedReason = "breaker"
+    if (breakerTripped) guards.push("breaker")
 
     // Counted over ROWS carrying a death, not over event counters: `gone + blocked` double
     // counts a block that confirms in the same run, and misses a mass 404 on the run that
     // starts it, because `gone` only increments on the confirming sighting.
     const lethal = updates.filter((u) => carriesDeath(u.patch)).length
-    const lethalTripped = lethal >= MIN_LETHAL_COUNT && lethal > attempted * MAX_LETHAL_RATE
-    if (lethalTripped && stoppedReason === null) stoppedReason = "lethal-rate"
+    const lethalTripped = lethal >= th.minLethalCount && lethal > attempted * th.maxLethalRate
+    if (lethalTripped) guards.push("lethal-rate")
 
     // Only a failed token still refuses the write outright. A 401 lands on the first row,
-    // so there is essentially nothing collected to discard, and continuing would be
-    // meaningless anyway.
+    // so there is essentially nothing collected to discard.
     //
     // The breaker deliberately no longer aborts. "Most fetches failed, so trust none of
     // them" is a fair reason to refuse the DECISIONS, and no reason at all to refuse the
@@ -253,27 +317,70 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
     const abort = stoppedReason === "auth-failed"
     const wouldWrite = !abort && updates.length > 0
 
-    // A tripped lethal guard REFUSES THE DEATHS, it does not refuse the run.
-    //
-    // Discarding the whole batch is how the first two wedges worked: an unwritten row
-    // keeps `stats_checked_at` NULL, leads the staleness ordering again next hour, and the
-    // identical run repeats forever — taking the innocent `ok` rows of the same slice with
-    // it. Neutralising is also what keeps the guard effective: merely *dropping* the
-    // lethal rows would leave them unstamped and therefore first in line next hour, where
-    // they would be a small share of a full slice and sail through. Stamped, they go to
-    // the back, and every later run re-refuses them for as long as the event lasts.
+    // A tripped guard REFUSES THE DEATHS, it does not refuse the run. Neutralising is also
+    // what keeps the guard effective: merely DROPPING the lethal rows would leave them
+    // unstamped and therefore first in line next hour, where they are a small share of a
+    // full slice and sail through.
     const distrusted = lethalTripped || breakerTripped
-    const toApply = distrusted ? updates.map((u) => neutraliseDeath(u, startedAt)) : updates
+    let toApply = distrusted ? updates.map((u) => neutraliseDeath(u, startedAt)) : updates
+
+    // ── the rolling budget, computed AFTER neutralisation ──────────
+    //
+    // Order matters. Counting deaths from the pre-neutralisation set would charge the
+    // budget for deaths that were never written, and that charge would then suppress the
+    // NEXT run's legitimate ones.
+    const window = deps.deathWindow(startedAt, th.cumulativeWindow)
+    const warnBudget = Math.max(th.warnFloor, Math.round(th.warnRate * window.population))
+    const refuseBudget = Math.max(th.refuseFloor, Math.round(th.refuseRate * window.population))
+    const allowance = Math.max(0, refuseBudget - window.recent)
+
+    const pending = toApply.filter((u) => u.patch.gone_at != null)
+    let cappedDeaths = 0
+    if (pending.length > allowance) {
+        // Keep the deaths we are most confident about — longest confirmed missing first.
+        const keep = new Set(
+            [...pending]
+                .sort(
+                    (a, b) =>
+                        (missingSinceById.get(a.id) ?? "").localeCompare(missingSinceById.get(b.id) ?? "") ||
+                        a.id - b.id,
+                )
+                .slice(0, allowance)
+                .map((u) => u.id),
+        )
+        toApply = toApply.map((u) =>
+            u.patch.gone_at != null && !keep.has(u.id) ? neutraliseDeath(u, startedAt) : u,
+        )
+        cappedDeaths = pending.length - allowance
+        guards.push("cumulative-cap")
+    }
+    const deathsWritten = pending.length - cappedDeaths
+
+    // Armed only when this run actually decided a death. Otherwise an exhausted budget
+    // would fire on every quiet run for a whole window — 168 consecutive failures refusing
+    // nothing, which is exactly how an exit code stops meaning anything.
+    const budgetExhausted = window.recent + deathsWritten > warnBudget
+    if (deathsWritten > 0 && budgetExhausted) guards.push("cumulative-warn")
+
     const applied = wouldWrite && !dryRun ? deps.apply(toApply, startedAt) : null
 
     const intendedInserts = toApply.filter((u) => u.history.kind === "insert").length
     const intendedTouches = toApply.filter((u) => u.history.kind === "touch").length
+    // Counted from patch SHAPES, not by subtracting from `applied.rowsUpdated`: that counts
+    // real `changes`, and a patch for a vanished repo id is a documented silent `changes: 0`,
+    // so the subtraction could under-report or go negative.
+    const attemptsRecorded = toApply.filter((u) => isAttemptOnly(u.patch)).length
+    const substantive = toApply.length - attemptsRecorded
 
     const summary: Record<string, unknown> = {
         checked: attempted,
         // `applied` is null whenever nothing was written; on a dry run the intended
         // counts stand in, so the runbook's `--dry-run` step shows real numbers.
-        updated: applied?.rowsUpdated ?? (wouldWrite ? updates.length : 0),
+        // Rows that received refreshed data. Recording an attempt is not an update of
+        // anything anyone cares about, so it is reported separately.
+        updated: wouldWrite ? substantive : 0,
+        attempts_recorded: wouldWrite ? attemptsRecorded : 0,
+        rows_written: applied?.rowsUpdated ?? 0,
         history_rows: applied?.historyInserted ?? (wouldWrite ? intendedInserts : 0),
         unchanged: applied?.historyTouched ?? (wouldWrite ? intendedTouches : 0),
         gone,
@@ -287,18 +394,37 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
         slice_requested: sliceRequested,
         slice_capped: capped,
         stopped_reason: stoppedReason,
-        lethal,
-        // "This run decided deaths and refused to write them" — true under either guard,
-        // and reported on its own because `stopped_reason` is only assigned when still
-        // null, so a trip after an earlier deadline or rate-limit break would otherwise be
-        // invisible in the one field an operator actually reads.
-        lethal_refused: distrusted && lethal > 0,
+        guards,
+        lethal_rows: lethal,
+        deaths_written: deathsWritten,
+        deaths_capped: cappedDeaths,
+        deaths_7d: window.recent,
+        death_budget: refuseBudget,
+        death_budget_remaining: allowance,
+        death_budget_warn: warnBudget,
+        death_budget_exhausted: budgetExhausted,
+        tracked_total: window.population,
+        ok: okCount,
+        // Echoed so a journal line from a supervised run with a loosened guard is
+        // distinguishable from a normal one after the fact.
+        thresholds: th,
         dry_run: dryRun,
         history_rows_total: deps.historyRowsTotal(),
         ...deps.coverage(startedAt),
     }
 
-    return { exitCode: abort || lethalTripped || breakerTripped ? 1 : 0, summary }
+    return { exitCode: abort || guards.length > 0 ? 1 : 0, summary }
+}
+
+/** Results that tell us nothing about the repo, only that the attempt failed. */
+function isIndeterminate(kind: StatsResult["kind"]): boolean {
+    return kind === "rate-limited" || kind === "transient"
+}
+
+/** A patch that only records an attempt, carrying no refreshed data. */
+function isAttemptOnly(patch: StatsPatch): boolean {
+    const keys = Object.keys(patch)
+    return keys.length > 0 && keys.every((k) => k === "last_attempt_at")
 }
 
 /** True when this patch moves a repo towards death, rather than merely recording a check. */
@@ -373,10 +499,42 @@ interface CliOpts {
     dryRun: boolean
     limit: number | undefined
     db: string
+    thresholds: Thresholds
+}
+
+/** A positive number from the environment, or the default. Rejects nonsense loudly. */
+function envNumber(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+    const raw = env[name]
+    if (raw === undefined || raw === "") return fallback
+    const n = Number(raw)
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${name} must be a non-negative number, got ${raw}`)
+    return n
+}
+
+/**
+ * Thresholds from the environment, defaults otherwise.
+ *
+ * The supervised backlog catch-up needs one guard loosened for a few runs. Doing that by
+ * editing constants on the appliance diverges the running tree from the committed revision,
+ * leaves no record that a run used a loosened guard, and — if the operator walks away with
+ * the timer armed — that value is what runs hourly, forever, with the corpus-erasure guard
+ * effectively off and nothing failed.
+ */
+export function thresholdsFromEnv(env: NodeJS.ProcessEnv): Thresholds {
+    const d = DEFAULT_THRESHOLDS
+    return {
+        maxLethalRate: envNumber(env, "STATS_MAX_LETHAL_RATE", d.maxLethalRate),
+        minLethalCount: envNumber(env, "STATS_MIN_LETHAL_COUNT", d.minLethalCount),
+        cumulativeWindow: env.STATS_CUMULATIVE_WINDOW || d.cumulativeWindow,
+        warnRate: envNumber(env, "STATS_CUMULATIVE_WARN_RATE", d.warnRate),
+        warnFloor: envNumber(env, "STATS_CUMULATIVE_WARN_FLOOR", d.warnFloor),
+        refuseRate: envNumber(env, "STATS_CUMULATIVE_REFUSE_RATE", d.refuseRate),
+        refuseFloor: envNumber(env, "STATS_CUMULATIVE_REFUSE_FLOOR", d.refuseFloor),
+    }
 }
 
 function parseArgs(argv: string[]): CliOpts {
-    const out: CliOpts = { dryRun: false, limit: undefined, db: DB_PATH }
+    const out: CliOpts = { dryRun: false, limit: undefined, db: DB_PATH, thresholds: thresholdsFromEnv(process.env) }
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i]
         const next = argv[i + 1]
@@ -388,6 +546,14 @@ function parseArgs(argv: string[]): CliOpts {
             i++
         } else if (a === "--db" && next) {
             out.db = next
+            i++
+        } else if (a === "--max-lethal-rate" && next) {
+            // Passed BY HAND during a supervised catch-up, never set in the unit file. The
+            // armed value is echoed into the summary so the journal records that this run
+            // ran with a loosened guard.
+            const n = Number(next)
+            if (!Number.isFinite(n) || n <= 0 || n > 1) throw new Error(`--max-lethal-rate must be in (0,1], got ${next}`)
+            out.thresholds = { ...out.thresholds, maxLethalRate: n }
             i++
         }
     }
@@ -431,6 +597,8 @@ async function main(): Promise<number> {
             deadlineMs: DEADLINE_MS,
             coverage: (nowIso) => readCoverage(db, nowIso),
             historyRowsTotal: () => countHistoryRows(db),
+            deathWindow: (nowIso, window) => readDeathWindow(db, nowIso, window),
+            thresholds: opts.thresholds,
             limit: opts.limit,
             dryRun: opts.dryRun,
         }
