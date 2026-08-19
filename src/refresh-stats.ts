@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url"
 import type { DatabaseSync } from "node:sqlite"
 import { dailyBackup } from "./backup-db.ts"
 import { DB_PATH, ISO_OFFSET_SQL, openDb } from "./db.ts"
+import { LockHeldError, acquireLock } from "./lock.ts"
 import { fetchRepoStats, type StatsResult } from "./gh-stats.ts"
 import { Logger } from "./log.ts"
 import { HISTORY_TABLE, type HistoryRow } from "./schema-sql.ts"
@@ -400,6 +401,21 @@ async function main(): Promise<number> {
     const logger = new Logger()
     const token = process.env.GITHUB_TOKEN
 
+    // Taken before the store is opened, and never held by anything else: the sweep reads a
+    // slice, spends minutes on HTTP, then writes values derived from what it read at the
+    // start, so two overlapping runs are a lost update with no error anywhere. The runbook
+    // tells an operator to hand-run this during a cutover, and the timer does not know.
+    let release: () => void
+    try {
+        release = acquireLock(`${dbPath}.refresh.lock`)
+    } catch (err) {
+        if (!(err instanceof LockHeldError)) throw err
+        // Non-zero on purpose. A scheduled run that did not happen is not a success, and
+        // this appliance has been bitten repeatedly by skips that reported none.
+        console.log(JSON.stringify({ skipped: "lock-held", holder: err.pid, db: dbPath }))
+        return 1
+    }
+
     const db = openDb(dbPath)
     try {
         const deps: RefreshDeps = {
@@ -424,6 +440,7 @@ async function main(): Promise<number> {
         return exitCode
     } finally {
         db.close()
+        release()
     }
 }
 
