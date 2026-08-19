@@ -1,0 +1,13 @@
+# x-monitor-disarm.service
+#
+# Removes the supervised-catch-up threshold override once its backlog has drained, and
+# then disables its own timer. Exists so that "someone remembers to unset it" is not a
+# dependency — that dependency is what produced this appliance's two silent outages.
+[Unit]
+Description=x-monitor: disarm the catch-up threshold override once the backlog has drained
+OnFailure=x-monitor-alert@%n.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/x-monitor
+ExecStart=%h/x-monitor/deploy/disarm-catchup.sh

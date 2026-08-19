@@ -1,0 +1,15 @@
+# x-monitor-disarm.timer
+#
+# Daily. The override is meant to last ~72h, so a daily check is ample and keeps the
+# journal quiet. Persistent so a box that was asleep or rebooted still runs the check
+# rather than skipping it silently.
+[Unit]
+Description=x-monitor: daily check whether the catch-up override can be removed
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
