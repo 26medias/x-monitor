@@ -1,7 +1,7 @@
 // src/tests/migrate-history.test.ts
 import { describe, it, expect } from "vitest"
 import type { DatabaseSync } from "node:sqlite"
-import { openDb } from "../db.ts"
+import { SCHEMA_VERSION, openDb } from "../db.ts"
 import { HISTORY_TABLE, REPOS_SCHEMA } from "../schema-sql.ts"
 import { migrateHistory } from "../migrate-history.ts"
 
@@ -35,6 +35,38 @@ describe("migrateHistory", () => {
                 .prepare(`SELECT count(*) c FROM sqlite_master WHERE type='table' AND name='${HISTORY_TABLE}'`)
                 .get(),
         ).toMatchObject({ c: 1 })
+    })
+
+    it("stamps exactly 2, never whatever the current schema version happens to be", () => {
+        // ⚠ LATENT GUARD. While SCHEMA_VERSION is still 2 the pinned literal and the
+        // constant are indistinguishable, so this test CANNOT fail today. It becomes a real
+        // instrument the moment the schema moves to 3 — which is exactly when the bug it
+        // guards would otherwise bite: stamping a v1 store "v3" without the v3 column, which
+        // openDb then accepts while refresh:stats dies hourly on the missing column.
+        expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(2)
+        const db = v1Db()
+        migrateHistory(db)
+        expect(db.prepare("PRAGMA user_version").get()).toMatchObject({ user_version: 2 })
+    })
+
+    it("reports already-current for a v2 store even when the code is newer", () => {
+        // The half-fix — pinning only the PRAGMA and leaving the early return comparing
+        // SCHEMA_VERSION — turns the production store and all 14 snapshots into an exit 1
+        // at 2am, on a store that is perfectly healthy.
+        const db = openDb(":memory:", { create: true })
+        db.exec(REPOS_SCHEMA)
+        db.exec("PRAGMA user_version = 2")
+        expect(migrateHistory(db)).toBe("already-current")
+    })
+
+    it("refuses a store stamped v2 whose history table is missing", () => {
+        // Exactly what the old bug produced. Version-keyed idempotency alone certifies it
+        // as healthy, which is how a broken store survives a restore untouched.
+        const db = openDb(":memory:", { create: true })
+        db.exec(REPOS_SCHEMA)
+        db.exec(`DROP TABLE ${HISTORY_TABLE}`)
+        db.exec("PRAGMA user_version = 2")
+        expect(() => migrateHistory(db)).toThrow(/no .* table|stamped by a migration/)
     })
 
     it("is a no-op when already at v2", () => {

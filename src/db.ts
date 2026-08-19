@@ -64,6 +64,27 @@ export function assertNodeVersion(version: string = process.version): void {
  * existsSync guard, and a wrong working directory would then silently produce an empty
  * database instead of failing.
  */
+/**
+ * The migration that upgrades FROM the version actually found.
+ *
+ * Naming a fixed command here was a live hazard: the message said `migrate:history`
+ * regardless of version, and on a restored v1 snapshot under v3 code that migration used
+ * to stamp the store "v3" without the v3 column. At 2am an error message is an
+ * instruction, so it has to name the hop that actually applies.
+ */
+export function migrationFor(version: number | undefined): string {
+    if (version === undefined || version === 0) {
+        return "npm run migrate:sqlite (the store has not been created yet)"
+    }
+    const ladder: Record<number, string> = {
+        1: "npm run migrate:history",
+    }
+    return (
+        ladder[version] ??
+        `no migration from user_version ${version} — this store is not one this code recognises`
+    )
+}
+
 export function openDb(path: string, opts: { create?: boolean; skipVersionCheck?: boolean } = {}): DatabaseSync {
     assertNodeVersion()
     const create = opts.create === true
@@ -106,7 +127,7 @@ export function openDb(path: string, opts: { create?: boolean; skipVersionCheck?
             if (version !== SCHEMA_VERSION) {
                 throw new Error(
                     `database at ${path} has user_version ${String(version)}, expected ${SCHEMA_VERSION}` +
-                        ` — run npm run migrate:history (or npm run migrate:sqlite if the store has not been created yet)`,
+                        ` — run ${migrationFor(version)}`,
                 )
             }
         }

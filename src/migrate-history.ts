@@ -16,11 +16,25 @@
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { DatabaseSync } from "node:sqlite"
-import { DB_PATH, SCHEMA_VERSION, openDb, tx } from "./db.ts"
+import { DB_PATH, openDb, tx } from "./db.ts"
 import { HISTORY_SCHEMA, HISTORY_TABLE } from "./schema-sql.ts"
 
 /** The only version this migration knows how to upgrade from. */
 const FROM_VERSION = 1
+
+/**
+ * The version this migration produces — a LITERAL, never `SCHEMA_VERSION`.
+ *
+ * This file used to stamp `SCHEMA_VERSION`, which is correct only while that constant
+ * happens to equal 2. The moment the schema moved to 3, running it on a v1 store stamped
+ * the store "v3" without ever creating the v3 column: `openDb` then accepted the file,
+ * the v3 migration reported `already-current`, and `refresh:stats` died hourly on a
+ * missing column. Reachable straight from the documented snapshot-restore path.
+ *
+ * A migration describes one fixed hop between two fixed versions. It must never move
+ * because a later, unrelated migration was added.
+ */
+const TO_VERSION = 2
 
 function userVersion(db: DatabaseSync): number | undefined {
     return (db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined)?.user_version
@@ -33,19 +47,45 @@ function userVersion(db: DatabaseSync): number | undefined {
  */
 export function migrateHistory(db: DatabaseSync): "migrated" | "already-current" {
     const version = userVersion(db)
-    if (version === SCHEMA_VERSION) return "already-current"
+    if (version === TO_VERSION) {
+        // Asserted on THIS path too, not only after migrating. A store stamped v2 whose
+        // history table is missing is exactly what the old `SCHEMA_VERSION` bug produced,
+        // and version-keyed idempotency alone would certify it as healthy.
+        assertPostCondition(db)
+        return "already-current"
+    }
     if (version !== FROM_VERSION) {
         throw new Error(
             `database is at user_version ${String(version)}, expected ${FROM_VERSION}` +
-                ` — refusing to migrate to ${SCHEMA_VERSION}`,
+                ` — refusing to migrate to ${TO_VERSION}`,
         )
     }
 
     tx(db, () => {
         db.exec(HISTORY_SCHEMA)
-        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+        db.exec(`PRAGMA user_version = ${TO_VERSION}`)
+        // Inside the transaction, so a failed post-condition rolls the DDL back and leaves
+        // a database that is still a valid v1 rather than a half-migrated one.
+        assertPostCondition(db)
     })
     return "migrated"
+}
+
+/** The v2 shape, checked structurally rather than inferred from the version stamp. */
+export function hasHistoryTable(db: DatabaseSync): boolean {
+    const row = db
+        .prepare(`SELECT count(*) c FROM sqlite_master WHERE type='table' AND name='${HISTORY_TABLE}'`)
+        .get() as { c: number }
+    return Number(row.c) > 0
+}
+
+function assertPostCondition(db: DatabaseSync): void {
+    if (!hasHistoryTable(db)) {
+        throw new Error(
+            `database claims user_version ${TO_VERSION} but has no ${HISTORY_TABLE} table` +
+                ` — it was stamped by a migration that did not run; restore a snapshot`,
+        )
+    }
 }
 
 /* ── CLI ─────────────────────────────────────────────────────────── */
@@ -76,6 +116,9 @@ function main(): number {
             JSON.stringify({
                 result,
                 userVersion: userVersion(db),
+                // Printed so the runbook CHECKS the post-condition rather than inferring
+                // it from the version, which is the inference that caused the bug.
+                hasTable: hasHistoryTable(db),
                 repos: count(db, "repos"),
                 historyRows: count(db, HISTORY_TABLE),
                 db: dbPath,

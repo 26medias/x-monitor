@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { openDb, tx, assertNodeVersion, SCHEMA_VERSION, DB_PATH, ISO_OFFSET_SQL } from "../db.ts"
+import { openDb, tx, assertNodeVersion, SCHEMA_VERSION, DB_PATH, ISO_OFFSET_SQL, migrationFor } from "../db.ts"
 import { HISTORY_TABLE, REPOS_SCHEMA } from "../schema-sql.ts"
 
 const NOW = "2026-08-03T12:00:00.000Z"
@@ -152,5 +152,22 @@ describe("assertNodeVersion", () => {
 
     it("defaults to the running process version", () => {
         expect(() => assertNodeVersion()).not.toThrow()
+    })
+})
+
+describe("migrationFor", () => {
+    it("names the hop that applies to the version actually found", () => {
+        // The message is an instruction at 2am. It used to name `migrate:history`
+        // whatever the version was — and on a restored v1 snapshot under v3 code that
+        // migration stamped the store "v3" without the v3 column.
+        expect(migrationFor(1)).toContain("migrate:history")
+        expect(migrationFor(undefined)).toContain("migrate:sqlite")
+        // A version with no known upgrade path must say so rather than naming a migration
+        // that would not apply — the old message named migrate:history unconditionally.
+        expect(migrationFor(2)).toMatch(/no migration/)
+    })
+
+    it("refuses to invent a migration for a version it does not know", () => {
+        expect(migrationFor(99)).toMatch(/no migration/)
     })
 })

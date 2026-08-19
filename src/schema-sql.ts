@@ -65,6 +65,11 @@ export interface HistoryRow {
  * A database created from this constant is already at v2, so `migrateHistory` reports
  * `already-current` for it — only stores created before the history table need the
  * upgrade path.
+ *
+ * ⚠ Keep every column's comment on the column's OWN line. `ALTER TABLE ... DROP COLUMN`
+ * re-parses this stored text, and a standalone comment line above a dropped column is left
+ * dangling, failing with "incomplete input" — which would break the down-migration that is
+ * the primary rollback for a schema bump.
  */
 export const REPOS_SCHEMA = `
 CREATE TABLE repos (
