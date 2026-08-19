@@ -19,7 +19,7 @@ import { rowToRecord, type RepoRow } from "./schema-sql.ts"
 
 const DEFAULT_OUT = "data/github-repos.csv"
 
-/** An export may lose 2% of the corpus to deletions; more than that is a bug, not a day. */
+/** An export may lose 2% of the publishable corpus in a day; more than that is a bug. */
 const DEFAULT_MIN_RATIO = 0.98
 
 export interface ExportOptions {
@@ -46,7 +46,13 @@ export async function exportCsv(db: DatabaseSync, outPath: string, opts: ExportO
 
     // Materialised in one go: this is a single consistent WAL snapshot, whereas a
     // paginated read could straddle a concurrent `discover` insert and skip or repeat rows.
-    const rows = db.prepare("SELECT * FROM repos ORDER BY id").all() as unknown as RepoRow[]
+    //
+    // `gone_at IS NULL` is the publication filter. This CSV feeds the markdown catalog and
+    // the public site, and a confirmed-dead repo is a 404 or a takedown page for every
+    // reader. The SQLite artifact deliberately does NOT filter — it is the full store.
+    // `discover` dedupes against the database, not this file, so a filtered row here can
+    // never cause a dead repo to be rediscovered and re-inserted.
+    const rows = db.prepare("SELECT * FROM repos WHERE gone_at IS NULL ORDER BY id").all() as unknown as RepoRow[]
 
     if (rows.length === 0) {
         throw new Error(`refusing to write ${outPath}: the export is empty (0 rows)`)

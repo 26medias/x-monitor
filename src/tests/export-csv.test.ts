@@ -34,6 +34,28 @@ function seeded(n: number): DatabaseSync {
     return db
 }
 
+describe("exportCsv: publication filter", () => {
+    it("omits confirmed-dead repos from the published CSV", async () => {
+        // This CSV feeds the markdown catalog and the public site; a gone repo is a 404 or
+        // a takedown page for every reader. The SQLite artifact deliberately keeps them.
+        const db = seeded(10)
+        db.exec("UPDATE repos SET gone_at = '2026-08-01T00:00:00.000Z' WHERE id IN (2, 5, 9)")
+        const out = join(tmp(), "out.csv")
+        expect(await exportCsv(db, out)).toBe(7)
+        const urls = readFileSync(out, "utf8").trim().split("\n").slice(1).map((l) => parseCsvLine(l)[2])
+        expect(urls).not.toContain("https://github.com/a/1")
+        expect(urls).not.toContain("https://github.com/a/4")
+        expect(urls).toHaveLength(7)
+    })
+
+    it("keeps a repo that is merely missing, not yet confirmed gone", async () => {
+        // missing_since alone is an unfinished 24h confirmation, not a death.
+        const db = seeded(4)
+        db.exec("UPDATE repos SET missing_since = '2026-08-01T00:00:00.000Z' WHERE id = 2")
+        expect(await exportCsv(db, join(tmp(), "out.csv"))).toBe(4)
+    })
+})
+
 describe("exportCsv", () => {
     it("writes every row in id order with the exact public header", async () => {
         const out = join(tmp(), "out.csv")

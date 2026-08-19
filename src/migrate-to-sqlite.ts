@@ -2,6 +2,12 @@
 //
 // One-shot, verified import of data/github-repos.csv into the SQLite store.
 //
+// ⚠ The published CSV is no longer a faithful dump of the store: `export-csv.ts` filters
+// `gone_at IS NULL`. Re-importing it therefore drops every repo confirmed dead, and since
+// `discover` dedupes against the database, those URLs immediately look brand new — fresh
+// classification spend, and they return to the catalog with `gone_at` cleared. To restore
+// the store, use a `data/backups/repos-*.sqlite` snapshot, not the CSV.
+//
 //   npm run migrate:sqlite              dry run into an in-memory database
 //   npm run migrate:sqlite -- --apply   create data/repos.sqlite and import for real
 //
