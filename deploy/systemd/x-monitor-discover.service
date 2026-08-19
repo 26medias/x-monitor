@@ -13,6 +13,16 @@ After=graphical-session.target x-monitor-chrome.service
 Wants=x-monitor-chrome.service
 PartOf=graphical-session.target
 OnFailure=x-monitor-alert@%n.service
+# THE POINT OF THESE TWO LINES: without a start limit, Restart= retries forever and the unit
+# NEVER reaches `failed`, so exiting non-zero on an unopenable store (UNRECOVERABLE_EXIT in
+# discover-repos.ts) buys nothing at all. The window must EXCEED RestartSec * Burst or the
+# burst is never reached: at RestartSec=15 the default 10s window admits one start, forever.
+#
+# These belong in [Unit], not [Service]. systemd accepts StartLimitBurst in [Service] for
+# compatibility but silently ignores StartLimitIntervalSec there, leaving the 10s default —
+# which looks configured and is not. Verified with `systemctl show`.
+StartLimitIntervalSec=300
+StartLimitBurst=3
 
 [Service]
 Type=simple
@@ -22,13 +32,6 @@ ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do curl -sf http://localhost:9222
 ExecStart=/usr/bin/npm run discover -- --subject AI --max-posts 20 --top-comments 5 --like --timer 15 --timer-variation 5
 Restart=on-failure
 RestartSec=15
-# THE POINT OF THESE TWO LINES: without a start limit, `Restart=` retries forever and the
-# unit NEVER reaches `failed`, so exiting non-zero on an unopenable store (see
-# UNRECOVERABLE_EXIT in discover-repos.ts) would buy nothing at all. systemd's defaults are
-# 5 starts per 10s, but RestartSec=15 spaces restarts further apart than that window, so
-# the burst is never reached. The window must exceed RestartSec * Burst.
-StartLimitIntervalSec=300
-StartLimitBurst=3
 
 [Install]
 WantedBy=graphical-session.target
