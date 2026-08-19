@@ -169,10 +169,25 @@ SELECT CASE WHEN stars>=1000 THEN 'a_1000+' WHEN stars>=100 THEN 'b_100+'
        round(100.0*count(*) FILTER (WHERE gone_at IS NOT NULL)/count(*),2) AS pct
 FROM repos GROUP BY 1 ORDER BY 1;
 ```
-Accept only if `pct` for `a_1000+` is **under a third** of `d_lt10`. Then hand-check the ten
-highest-star confirmed deaths with `curl -o /dev/null -w '%{http_code}'` — a 5,000-star repo
-in `gone_at` is essentially never a real deletion, and it is the cheapest check available.
-**Any 200 → stop and run R0.**
+⚠ **The ratio is meaningless below ~30 deaths.** With six deaths the `a_1000+` bucket holds
+three, and Poisson noise on three is larger than the effect being measured — the first real
+run of this produced `a_1000+ 0.084%` vs `d_lt10 0.093%`, which "fails" a one-third rule
+while every single death was independently verified as genuine. Under ~30 deaths, ignore the
+ratio and hand-verify instead. Over it, accept only if `a_1000+` is under a third of
+`d_lt10`.
+
+**Hand-verification is the check that actually settles it**, and at small N it is the only
+one. For each high-star death:
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+  https://api.github.com/repos/<owner>/<name>
+```
+- `404` → genuinely deleted. Legitimate.
+- `403`/`451` → a block, which should have been classified `blocked`, not `not-found`. Investigate.
+- `200` → **the repo is alive. Stop and run R0.**
+- `301` → renamed. Follow it with `-L`: our own fetch follows redirects too, so a 301 whose
+  target 200s can never produce a death, and one whose target 404s is a legitimate death
+  (renamed, then the target deleted). Seen in practice on the first run.
 
 The confirmation curve must flatten inside 48h rather than keep climbing:
 ```sql
