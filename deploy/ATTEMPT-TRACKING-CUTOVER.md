@@ -147,12 +147,29 @@ Then re-arm the timer with the guards loosened **for this window only**, via env
 never by editing constants, or the running tree diverges from the committed revision and no
 journal line records that a run used a loosened guard:
 
+First check whether the cumulative tiers need loosening at all — usually they do not, and
+leaving them armed is the difference between a supervised catch-up and an unguarded one:
+
+```bash
+node --experimental-sqlite -e '
+const { DatabaseSync } = require("node:sqlite")
+const db = new DatabaseSync("data/repos.sqlite", { readOnly: true })
+const r = db.prepare("SELECT count(*) t, sum(missing_since IS NOT NULL) pending FROM repos").get()
+console.log({ pending: r.pending, warnAt: Math.max(150, Math.round(0.02*r.t)), refuseAt: Math.max(200, Math.round(0.03*r.t)) })
+db.close()'
+```
+If `pending` is below `warnAt`, the whole backlog fits inside the ordinary budget and only
+the per-run guard needs relaxing. (Measured at the real cutover: 112 pending against a warn
+line of 190 and a refuse budget of 284 — so only `STATS_MAX_LETHAL_RATE` was set.)
+
 ```bash
 systemctl --user set-environment STATS_MAX_LETHAL_RATE=0.35
-systemctl --user set-environment STATS_CUMULATIVE_WARN_FLOOR=400
-systemctl --user set-environment STATS_CUMULATIVE_REFUSE_FLOOR=600
+# ONLY if pending exceeds warnAt / refuseAt respectively:
+# systemctl --user set-environment STATS_CUMULATIVE_WARN_FLOOR=<above pending>
+# systemctl --user set-environment STATS_CUMULATIVE_REFUSE_FLOOR=<3x pending>
 systemctl --user start x-monitor-refresh.timer
 ```
+Confirm the next summary's `thresholds` echoes exactly what you set, and nothing else.
 
 **Watch for 72h / 3 sweeps.** Each hour:
 ```bash
