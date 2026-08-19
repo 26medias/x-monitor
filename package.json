@@ -10,6 +10,7 @@
         "migrate:history": "tsx src/migrate-history.ts",
         "refresh:stats": "tsx src/refresh-stats.ts",
         "export:csv": "tsx src/export-csv.ts",
+        "export:sqlite": "tsx src/export-sqlite.ts",
         "build:awesome": "tsx src/awesome/build.ts",
         "test": "vitest run",
         "test:watch": "vitest",

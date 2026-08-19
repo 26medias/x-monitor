@@ -8,8 +8,10 @@ BUCKET="gs://gh-ai.leap-forward.ca"
 AWESOME_DIR="$SCRIPT_DIR/../awesome-ai-repos"
 
 # --- 0. Export the CSV from SQLite (the source of truth) ---
-# Both public artifacts — the markdown catalog and the uploaded CSV — must come from
-# identical bytes, so the export runs before the build, not alongside it.
+# The markdown catalog and the uploaded CSV must come from identical bytes, so the export
+# runs before the build, not alongside it. The SQLite snapshot in step 1b is a SEPARATE
+# read of the store taken seconds later, and `discover` writes every ~15 min, so it may
+# legitimately carry one batch more than the CSV and markdown do.
 echo "Exporting CSV from SQLite..."
 npm run export:csv -- --out data/github-repos.csv
 
@@ -22,6 +24,14 @@ fi
 # --- 1. Rebuild the GitHub catalog from the current CSV ---
 echo "Rebuilding awesome-ai-repos markdown..."
 npm run --silent build:awesome -- --out "$AWESOME_DIR"
+
+# --- 1b. Snapshot the SQLite store into the catalog repo ---
+# Published alongside the markdown so the catalog carries the queryable database too.
+# VACUUM INTO, never a file copy: the store is a WAL database and copying repos.sqlite
+# alone would publish a stale or torn snapshot that still opens cleanly. This must run
+# before the commit below, or the snapshot misses this run's push by a day.
+echo "Exporting SQLite snapshot into the catalog..."
+npm run --silent export:sqlite -- --out "$AWESOME_DIR/data/repos.sqlite"
 
 # --- 2. Commit the catalog if it changed, then push ---
 # build:awesome is byte-stable, so an unchanged dataset produces no diff/commit.
