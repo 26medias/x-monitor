@@ -1,0 +1,34 @@
+# x-monitor-discover.service
+#
+# The discover loop. Previously NOT version-controlled — it existed only on the appliance,
+# which is how the settings below went unreviewed. Install to ~/.config/systemd/user/.
+[Unit]
+Description=x-monitor: discover repos loop (every ~15min)
+# `After=graphical-session.target` is mandatory, not stylistic. A target implicitly gains
+# After= on everything it Wants (systemd.target(5)) UNLESS the unit declares the reverse
+# ordering — so omitting it forms a cycle (target -> discover -> chrome -> target) which
+# systemd breaks by silently deleting the job. Discover then never starts at boot, with
+# nothing failed and nothing logged. That cost 10 days of dead discovery once already.
+After=graphical-session.target x-monitor-chrome.service
+Wants=x-monitor-chrome.service
+PartOf=graphical-session.target
+OnFailure=x-monitor-alert@%n.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/x-monitor
+# Wait up to 60s for Chrome's CDP endpoint before the first cycle
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do curl -sf http://localhost:9222/json/version >/dev/null && exit 0; sleep 2; done; echo "CDP not reachable" >&2; exit 1'
+ExecStart=/usr/bin/npm run discover -- --subject AI --max-posts 20 --top-comments 5 --like --timer 15 --timer-variation 5
+Restart=on-failure
+RestartSec=15
+# THE POINT OF THESE TWO LINES: without a start limit, `Restart=` retries forever and the
+# unit NEVER reaches `failed`, so exiting non-zero on an unopenable store (see
+# UNRECOVERABLE_EXIT in discover-repos.ts) would buy nothing at all. systemd's defaults are
+# 5 starts per 10s, but RestartSec=15 spaces restarts further apart than that window, so
+# the burst is never reached. The window must exceed RestartSec * Burst.
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Install]
+WantedBy=graphical-session.target

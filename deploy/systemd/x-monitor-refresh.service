@@ -5,6 +5,9 @@
 # deploy/STATS-REFRESH-CUTOVER.md.
 [Unit]
 Description=x-monitor: refresh GitHub stats for a slice of the corpus
+# A oneshot's `failed` state is cleared by the next successful run, so without a durable
+# receiver an intermittent guard trip leaves no trace anywhere.
+OnFailure=x-monitor-alert@%n.service
 
 [Service]
 Type=oneshot

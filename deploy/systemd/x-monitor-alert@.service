@@ -1,0 +1,20 @@
+# x-monitor-alert@.service
+#
+# OnFailure= receiver for the x-monitor units. Instantiated with the failing unit's name,
+# e.g. OnFailure=x-monitor-alert@%n.service.
+#
+# Why this exists: a Type=oneshot unit's `failed` state is CLEARED by the next successful
+# run, so an intermittent failure leaves no trace in `systemctl --user list-units --failed`
+# at all, and a persistent one is the state that already went unnoticed for 15 days. The
+# exit code needs somewhere durable to land.
+#
+# It records the failing unit's last summary line too, so `sort | uniq -c` over the log is
+# itself a triage: repeated identical lines are one ongoing fault, not many.
+[Unit]
+Description=x-monitor: record a unit failure durably
+
+[Service]
+Type=oneshot
+# %i is the full unit name including .service, as passed via %n.
+ExecStart=/bin/sh -c 'printf "%%s %%s %%s\\n" "$(date -Is)" "%i" "$(journalctl --user -u %i -n 1 -o cat 2>/dev/null | tail -c 400 | tr -d "\\n")" >> %h/x-monitor-alerts.log'
+ExecStartPost=/bin/sh -c 'echo "x-monitor: %i FAILED - see ~/x-monitor-alerts.log" | systemd-cat -p err -t x-monitor-alert'
