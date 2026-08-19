@@ -125,12 +125,23 @@ describe("exportSqlite", () => {
         expect(readdirSync(dir)).toEqual(["repos.sqlite"])
     })
 
-    it("leaves a freshly-created scratch alone, in case an export is running right now", async () => {
+    it("spares a scratch whose owning process is still alive", async () => {
         const dir = tmp()
         const out = join(dir, "repos.sqlite")
-        writeFileSync(`${out}.12345.tmp`, "a concurrent export's live scratch")
+        writeFileSync(`${out}.${process.pid}.abcd.tmp`, "a concurrent export's live scratch")
         await exportSqlite(seeded(3), out)
-        expect(readdirSync(dir).sort()).toEqual(["repos.sqlite", "repos.sqlite.12345.tmp"])
+        expect(readdirSync(dir).sort()).toEqual([`repos.sqlite`, `repos.sqlite.${process.pid}.abcd.tmp`])
+    })
+
+    it("sweeps a seconds-old orphan whose owner is gone", async () => {
+        // The case an age window gets backwards, and the likeliest one in practice: an
+        // operator re-running a deploy that just crashed. Young-means-live would preserve
+        // the orphan, and `git add -A` would commit and push a half-written database.
+        const dir = tmp()
+        const out = join(dir, "repos.sqlite")
+        writeFileSync(`${out}.4194305.abcd.tmp`, "orphan from a killed export, seconds old")
+        await exportSqlite(seeded(3), out)
+        expect(readdirSync(dir)).toEqual(["repos.sqlite"])
     })
 
     it("publishes even when a stale scratch is somehow a directory", async () => {
@@ -170,6 +181,29 @@ describe("exportSqlite", () => {
         } finally {
             db.close()
         }
+    })
+
+    it("refuses a mass false-gone even though the row count is unchanged", async () => {
+        // The artifacts describe different populations: this one ships every row, the CSV
+        // ships only the live ones. Guarding the total alone made this export ACCEPT
+        // exactly what export-csv refuses, and the publish survived that contradiction
+        // only because deploy.sh happens to run the CSV first under `set -e`.
+        const out = join(tmp(), "repos.sqlite")
+        const db = seeded(100)
+        await exportSqlite(db, out)
+        db.exec("UPDATE repos SET gone_at = '2026-08-01T00:00:00.000Z' WHERE id <= 40")
+        await expect(exportSqlite(db, out)).rejects.toThrow(/publishable/)
+        // The previous good artifact survives intact.
+        expect(countIn(out)).toBe(100)
+    })
+
+    it("still allows an ordinary trickle of deaths through", async () => {
+        // A guard that blocks the normal case is worse than no guard.
+        const out = join(tmp(), "repos.sqlite")
+        const db = seeded(100)
+        await exportSqlite(db, out)
+        db.exec("UPDATE repos SET gone_at = '2026-08-01T00:00:00.000Z' WHERE id <= 1")
+        expect(await exportSqlite(db, out)).toBe(100)
     })
 
     it("keeps the shrink guard armed against a snapshot from an older schema version", async () => {

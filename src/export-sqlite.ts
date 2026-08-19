@@ -18,6 +18,7 @@ import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { DatabaseSync } from "node:sqlite"
 import { DB_PATH, openDb } from "./db.ts"
+import { isProcessAlive } from "./proc.ts"
 
 const DEFAULT_OUT = "data/repos.sqlite"
 
@@ -59,18 +60,30 @@ export async function exportSqlite(
         throw new Error(`refusing to export: PRAGMA integrity_check reported ${String(integrity)}`)
     }
 
-    const rows = Number((db.prepare("SELECT count(*) c FROM repos").get() as { c: number }).c)
-    if (rows === 0) {
+    const counts = countsOf(db)
+    if (counts.rows === 0) {
         throw new Error(`refusing to write ${outPath}: the export is empty (0 repos)`)
     }
 
+    // Both populations are guarded, because the two published artifacts describe different
+    // ones and must not disagree about a catastrophe. This file ships every row, so its
+    // total can only grow; the CSV ships only `gone_at IS NULL`, so a mass false-gone leaves
+    // the total untouched while gutting the catalog. Guarding the total alone made this
+    // export accept exactly what `export-csv` refuses, and the publish survived that
+    // contradiction only because `deploy.sh` happens to run the CSV first under `set -e`.
     const previous = await countPrevious(outPath)
-    if (previous > 0 && rows < previous * minRatio) {
-        throw new Error(
-            `refusing to write ${outPath}: the export would shrink from ${previous} to ${rows} repos,` +
-                ` below the ${minRatio} ratio guard`,
-        )
+    for (const [label, now, before] of [
+        ["repos", counts.rows, previous.rows],
+        ["publishable repos", counts.publishable, previous.publishable],
+    ] as const) {
+        if (before > 0 && now < before * minRatio) {
+            throw new Error(
+                `refusing to write ${outPath}: the export would shrink from ${before} to ${now} ${label},` +
+                    ` below the ${minRatio} ratio guard`,
+            )
+        }
     }
+    const rows = counts.rows
 
     // Vacuum to a scratch name and rename into place. `VACUUM INTO` refuses to write to a
     // path that already exists, so writing straight to `outPath` would succeed on the
@@ -103,31 +116,54 @@ export async function exportSqlite(
  * An unreadable or foreign file still counts as no baseline rather than an error — a
  * half-written snapshot must not wedge every future publish.
  */
-async function countPrevious(path: string): Promise<number> {
+/** Total rows, and the subset the CSV/catalog would actually publish. */
+interface Counts {
+    rows: number
+    publishable: number
+}
+
+function countsOf(db: DatabaseSync): Counts {
+    const row = db
+        .prepare("SELECT count(*) rows, count(*) FILTER (WHERE gone_at IS NULL) publishable FROM repos")
+        .get() as unknown as Counts
+    return { rows: Number(row.rows), publishable: Number(row.publishable) }
+}
+
+async function countPrevious(path: string): Promise<Counts> {
+    const none: Counts = { rows: 0, publishable: 0 }
     try {
         // `stat`, not `readFile`: this is an existence check, and the artifact is several
         // megabytes that would otherwise be read into memory and thrown away.
         await stat(path)
     } catch {
-        return 0
+        return none
     }
     let db: DatabaseSync
     try {
         db = new DatabaseSync(path, { readOnly: true })
     } catch {
-        return 0
+        return none
     }
     try {
-        return Number((db.prepare("SELECT count(*) c FROM repos").get() as { c: number }).c)
+        return countsOf(db)
     } catch {
-        return 0
+        return none
     } finally {
         db.close()
     }
 }
 
-/** A scratch younger than this may belong to an export running right now. */
+/** How long a scratch of unknown provenance is left alone before being swept. */
 const SCRATCH_MIN_AGE_MS = 5 * 60_000
+
+/**
+ * Beyond this, a scratch is swept even though its pid looks alive.
+ *
+ * Pids are recycled: without this, one unlucky recycle pins a stale multi-MB file in the
+ * catalog repo forever. No export runs for an hour — `VACUUM INTO` on this store is
+ * seconds — so an "owner" this old is not the owner.
+ */
+const SCRATCH_MAX_AGE_MS = 60 * 60_000
 
 /**
  * Removes every `<artifact>.*.tmp` left behind by an interrupted export.
@@ -151,15 +187,29 @@ async function sweepScratch(dir: string, base: string): Promise<void> {
         if (!entry.startsWith(`${base}.`) || !entry.endsWith(".tmp")) continue
         const path = join(dir, entry)
         try {
-            // Age check, so a concurrent export's live scratch is never unlinked out from
-            // under its own rename. Deploys run daily; a few minutes costs nothing.
             const info = await stat(path)
-            if (Date.now() - info.mtimeMs < SCRATCH_MIN_AGE_MS) continue
+            const age = Date.now() - info.mtimeMs
+            const pid = pidOf(entry, base)
+
+            // Ownership, not age, decides. An age window gets the common case backwards:
+            // an operator re-running a crashed deploy meets a seconds-old ORPHAN, which a
+            // young-means-live rule preserves — straight into `git add -A` and the push.
+            if (pid !== null && isProcessAlive(pid) && age < SCRATCH_MAX_AGE_MS) continue
+            // Unparseable name: not ours to reason about, so fall back to being patient.
+            if (pid === null && age < SCRATCH_MIN_AGE_MS) continue
+
             await rm(path, { force: true, recursive: true })
         } catch {
             // Someone else's file, a race, a permission problem: leave it and publish.
         }
     }
+}
+
+/** The pid embedded in `<artifact>.<pid>.<uuid>.tmp`, or null if the name is not ours. */
+function pidOf(entry: string, base: string): number | null {
+    const rest = entry.slice(base.length + 1, -".tmp".length)
+    const pid = Number.parseInt(rest.split(".")[0] ?? "", 10)
+    return Number.isInteger(pid) && pid > 0 ? pid : null
 }
 
 /* ── CLI ─────────────────────────────────────────────────────────── */
