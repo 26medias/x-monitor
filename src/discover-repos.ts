@@ -85,7 +85,7 @@ function parseFlags(argv: string[]): DiscoverOptions {
 
 /* ── Core run ────────────────────────────────────────────────────── */
 
-interface RunContext {
+export interface RunContext {
     opts: DiscoverOptions
     dbPath: string
     logger: Logger
@@ -94,7 +94,18 @@ interface RunContext {
     ghToken: string | undefined
 }
 
-async function runOnce(ctx: RunContext): Promise<number> {
+/**
+ * Exit code for a fault that waiting cannot fix — today, a store this code cannot open.
+ *
+ * The `--timer` loop discarded `runOnce`'s return value entirely, so a schema mismatch
+ * produced an infinite silent failure loop: `list-units --failed` stayed empty, the unit
+ * stayed `active`, and discovery was simply dead. That is exactly how discovery died
+ * unnoticed for 10 days. A failed scrape may well succeed in 15 minutes; a database this
+ * binary cannot open never will, so it must end the process and let systemd mark it failed.
+ */
+export const UNRECOVERABLE_EXIT = 2
+
+export async function runOnce(ctx: RunContext): Promise<number> {
     const { opts, dbPath, logger, cdpUrl, llm, ghToken } = ctx
 
     // Opened before the browser: an unmigrated or missing store must fail immediately
@@ -104,7 +115,7 @@ async function runOnce(ctx: RunContext): Promise<number> {
         db = openDb(dbPath)
     } catch (e) {
         logger.error("db", (e as Error).message)
-        return 1
+        return UNRECOVERABLE_EXIT
     }
 
     let launched
@@ -297,6 +308,12 @@ async function main(): Promise<number> {
         lastCode = await runOnce(ctx)
 
         if (opts.timer <= 0) return lastCode
+        if (lastCode === UNRECOVERABLE_EXIT) {
+            // Do NOT sleep and retry: see UNRECOVERABLE_EXIT. Ending the process is the
+            // only alarm channel this appliance has.
+            logger.error("fatal", "unrecoverable error — exiting so the unit is marked failed")
+            return lastCode
+        }
 
         const variation = opts.timerVariation > 0 ? rand(-opts.timerVariation, opts.timerVariation) : 0
         const waitMin = Math.max(1, opts.timer + variation)
@@ -306,4 +323,15 @@ async function main(): Promise<number> {
     }
 }
 
-main().then((code) => process.exit(code), (e) => { console.error(e); process.exit(1) })
+// Guarded like every other entry point in this repo: without it, merely importing this
+// module starts a full scrape-and-classify run, which makes it untestable and would fire
+// the whole pipeline from any tooling that touches the file.
+if (import.meta.url === `file://${process.argv[1]}`) {
+    main().then(
+        (code) => process.exit(code),
+        (e) => {
+            console.error(e)
+            process.exit(1)
+        },
+    )
+}
