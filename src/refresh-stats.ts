@@ -24,7 +24,7 @@ import { DB_PATH, ISO_OFFSET_SQL, openDb } from "./db.ts"
 import { fetchRepoStats, type StatsResult } from "./gh-stats.ts"
 import { Logger } from "./log.ts"
 import { HISTORY_TABLE, type HistoryRow } from "./schema-sql.ts"
-import { historyAction, patchFor, type HistoryAction } from "./stats-patch.ts"
+import { historyAction, patchFor, type HistoryAction, type StatsPatch } from "./stats-patch.ts"
 import { applyUpdates, latestHistory, selectStaleRepos, type RepoUpdate, type StaleRepo } from "./stats-repo.ts"
 
 /** Hard ceiling on one run's slice, whatever the corpus grows to. */
@@ -35,6 +35,23 @@ const RUNS_PER_DAY = 24
 
 /** Below this 200-rate over attempted rows, the run writes nothing and exits non-zero. */
 const MIN_OK_RATE = 0.5
+
+/**
+ * Above this share of attempted rows ending in a death sentence, the run writes nothing.
+ *
+ * The 50% breaker is the wrong instrument for this: it lets 49% of a slice be marked dead
+ * and still exit 0, green, with no signal anywhere. Real takedowns and deletions arrive as
+ * a trickle against a 393-row slice, so a burst is far more likely to be a middlebox, a
+ * token change or an API incident than 40 repos genuinely dying in one hour.
+ */
+const MAX_LETHAL_RATE = 0.1
+
+/**
+ * ...but only once enough rows are involved to mean anything. On a `--limit 5` run a
+ * single takedown is 20%, and blocking the whole write over one row costs more than it
+ * saves — those rows stay recoverable through the `ok` resurrection path either way.
+ */
+const MIN_LETHAL_COUNT = 10
 
 /** Pause between sequential fetches. Bursting approaches GitHub's secondary limit. */
 const FETCH_DELAY_MS = 150
@@ -98,7 +115,7 @@ export interface RefreshDeps {
 }
 
 /** Why the fetch loop stopped early, or why nothing was written. */
-type StoppedReason = "auth-failed" | "rate-limited" | "deadline" | "breaker" | null
+type StoppedReason = "auth-failed" | "rate-limited" | "deadline" | "breaker" | "lethal-rate" | null
 
 function sleep(ms: number): Promise<void> {
     return new Promise((r) => setTimeout(r, ms))
@@ -114,7 +131,12 @@ function sleep(ms: number): Promise<void> {
  *     when no cycle discovers anything no snapshot is taken at all.
  *  2. Fetch the whole slice sequentially, stopping on `auth-failed`, on `rate-limited`
  *     (never sleep until reset inside an hourly job — the next hour resumes) and at the
- *     internal deadline.
+ *     internal deadline. A `blocked` repo stops nothing: it is a determinate answer about
+ *     one repo, not a statement about the run, so it is neither an error nor a break.
+ *     It stays out of `okCount` all the same, so a slice that comes back entirely blocked
+ *     trips the breaker instead of marking the corpus dead. `forbidden` behaves the same
+ *     way: determinate, non-fatal, and excluded from `okCount` so a middlebox answering
+ *     403 for everything trips the breaker rather than stamping the whole corpus checked.
  *  3. Only then decide whether to write, and write exactly once.
  *
  * The write decision, in order:
@@ -122,8 +144,10 @@ function sleep(ms: number): Promise<void> {
  *  1. nothing attempted -> exit 0, breaker NOT evaluated (`0/0` is `NaN`, and "nothing
  *     to do" is not a failure),
  *  2. aborted on `auth-failed` -> exit 1, nothing written,
- *  3. 200-rate over *attempted* rows under 50% -> exit 1, nothing written,
- *  4. otherwise -> one `apply` call, exit 0.
+ *  3. 200-rate over *attempted* rows under 50% -> exit 1, deaths neutralised, checks kept,
+ *  4. too many rows sentenced to death in one run -> exit 1, and one `apply` call with
+ *     every death neutralised to a bare `stats_checked_at`,
+ *  5. otherwise -> one `apply` call, exit 0.
  */
 export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number; summary: Record<string, unknown> }> {
     // One timestamp for the whole run: every patch, every history row and the staleness
@@ -146,6 +170,8 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
     let okCount = 0
     let errors = 0
     let gone = 0
+    let blocked = 0
+    let forbidden = 0
     let resurrected = 0
     let renamed = 0
     let rateRemaining: number | null = null
@@ -179,6 +205,8 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
             // retries it first next hour.
             errors++
         } else {
+            if (result.kind === "blocked") blocked++
+            if (result.kind === "forbidden") forbidden++
             let history: HistoryAction = { kind: "none" }
             if (result.kind === "ok") {
                 okCount++
@@ -205,12 +233,40 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
     const breakerTripped = attempted > 0 && rate < MIN_OK_RATE
     if (breakerTripped && stoppedReason === null) stoppedReason = "breaker"
 
-    const abort = stoppedReason === "auth-failed" || breakerTripped
-    const wouldWrite = !abort && updates.length > 0
-    const applied = wouldWrite && !dryRun ? deps.apply(updates, startedAt) : null
+    // Counted over ROWS carrying a death, not over event counters: `gone + blocked` double
+    // counts a block that confirms in the same run, and misses a mass 404 on the run that
+    // starts it, because `gone` only increments on the confirming sighting.
+    const lethal = updates.filter((u) => carriesDeath(u.patch)).length
+    const lethalTripped = lethal >= MIN_LETHAL_COUNT && lethal > attempted * MAX_LETHAL_RATE
+    if (lethalTripped && stoppedReason === null) stoppedReason = "lethal-rate"
 
-    const intendedInserts = updates.filter((u) => u.history.kind === "insert").length
-    const intendedTouches = updates.filter((u) => u.history.kind === "touch").length
+    // Only a failed token still refuses the write outright. A 401 lands on the first row,
+    // so there is essentially nothing collected to discard, and continuing would be
+    // meaningless anyway.
+    //
+    // The breaker deliberately no longer aborts. "Most fetches failed, so trust none of
+    // them" is a fair reason to refuse the DECISIONS, and no reason at all to refuse the
+    // CHECKS: discarding the batch leaves every row — including the healthy minority —
+    // unstamped, first in the staleness ordering next hour, and the run repeats forever.
+    // That is the wedge shape this file has now produced three times.
+    const abort = stoppedReason === "auth-failed"
+    const wouldWrite = !abort && updates.length > 0
+
+    // A tripped lethal guard REFUSES THE DEATHS, it does not refuse the run.
+    //
+    // Discarding the whole batch is how the first two wedges worked: an unwritten row
+    // keeps `stats_checked_at` NULL, leads the staleness ordering again next hour, and the
+    // identical run repeats forever — taking the innocent `ok` rows of the same slice with
+    // it. Neutralising is also what keeps the guard effective: merely *dropping* the
+    // lethal rows would leave them unstamped and therefore first in line next hour, where
+    // they would be a small share of a full slice and sail through. Stamped, they go to
+    // the back, and every later run re-refuses them for as long as the event lasts.
+    const distrusted = lethalTripped || breakerTripped
+    const toApply = distrusted ? updates.map((u) => neutraliseDeath(u, startedAt)) : updates
+    const applied = wouldWrite && !dryRun ? deps.apply(toApply, startedAt) : null
+
+    const intendedInserts = toApply.filter((u) => u.history.kind === "insert").length
+    const intendedTouches = toApply.filter((u) => u.history.kind === "touch").length
 
     const summary: Record<string, unknown> = {
         checked: attempted,
@@ -220,6 +276,8 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
         history_rows: applied?.historyInserted ?? (wouldWrite ? intendedInserts : 0),
         unchanged: applied?.historyTouched ?? (wouldWrite ? intendedTouches : 0),
         gone,
+        blocked,
+        forbidden,
         resurrected,
         renamed,
         errors,
@@ -228,12 +286,49 @@ export async function runRefresh(deps: RefreshDeps): Promise<{ exitCode: number;
         slice_requested: sliceRequested,
         slice_capped: capped,
         stopped_reason: stoppedReason,
+        lethal,
+        // "This run decided deaths and refused to write them" — true under either guard,
+        // and reported on its own because `stopped_reason` is only assigned when still
+        // null, so a trip after an earlier deadline or rate-limit break would otherwise be
+        // invisible in the one field an operator actually reads.
+        lethal_refused: distrusted && lethal > 0,
         dry_run: dryRun,
         history_rows_total: deps.historyRowsTotal(),
         ...deps.coverage(startedAt),
     }
 
-    return { exitCode: abort ? 1 : 0, summary }
+    return { exitCode: abort || lethalTripped || breakerTripped ? 1 : 0, summary }
+}
+
+/** True when this patch moves a repo towards death, rather than merely recording a check. */
+function carriesDeath(patch: StatsPatch): boolean {
+    // `!= null` on purpose: the `ok` path writes an explicit `missing_since: null` /
+    // `gone_at: null` to resurrect, which is the opposite of a death.
+    return patch.gone_at != null || patch.missing_since != null
+}
+
+/**
+ * The same row, stamped as checked but with every death field stripped.
+ *
+ * The check itself is kept deliberately: it is true, and it is what stops the row leading
+ * the staleness ordering forever.
+ *
+ * `history: none` is defence in depth rather than a live path — a death-carrying patch
+ * never has a history action today, because only the `ok` branch produces one and `ok`
+ * never carries a death. It matters the moment some future branch does both.
+ *
+ * The `?? nowIso` fallback is the same kind of insurance. `runPatch` silently drops
+ * undefined columns, so a patch that reached here without a `stats_checked_at` would
+ * become an empty UPDATE: zero changes, no error, and a row left unstamped — the exact
+ * self-perpetuating failure this function exists to prevent.
+ */
+function neutraliseDeath(update: RepoUpdate, nowIso: string): RepoUpdate {
+    if (!carriesDeath(update.patch)) return update
+    return {
+        id: update.id,
+        patch: { stats_checked_at: update.patch.stats_checked_at ?? nowIso },
+        history: { kind: "none" },
+    }
 }
 
 /* ── The database-backed summary queries ─────────────────────────── */

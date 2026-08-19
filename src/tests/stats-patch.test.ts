@@ -147,3 +147,51 @@ describe("historyAction", () => {
         })
     })
 })
+
+describe("patchFor: blocked repositories", () => {
+    const blocked = (): StatsResult => ({ kind: "blocked", remaining: 4994, reason: "dmca" })
+    const DAY_LATER = "2026-08-04T12:00:01.000Z"
+
+    it("stamps stats_checked_at on the first block so the row leaves the head of the queue", () => {
+        // The wedge that broke the sweep: an untouched row keeps stats_checked_at NULL,
+        // sorts first again next hour, and the identical run repeats forever.
+        const patch = patchFor(row(), blocked(), NOW)
+        expect(patch).toMatchObject({ stats_checked_at: NOW, missing_since: NOW })
+        expect(patch?.gone_at).toBeUndefined()
+    })
+
+    it("confirms gone only on a later block at least 24h after the first", () => {
+        const soon = patchFor(row({ missing_since: NOW }), blocked(), "2026-08-03T18:00:00.000Z")
+        expect(soon).not.toBeNull()
+        expect(soon?.gone_at).toBeUndefined()
+        const later = patchFor(row({ missing_since: NOW }), blocked(), DAY_LATER)
+        expect(later?.gone_at).toBe(DAY_LATER)
+    })
+
+    it("never rewrites gone_at once set", () => {
+        const patch = patchFor(row({ missing_since: NOW, gone_at: NOW }), blocked(), DAY_LATER)
+        // Asserted non-null first: a null patch would satisfy the gone_at check vacuously.
+        expect(patch).not.toBeNull()
+        expect(patch?.gone_at).toBeUndefined()
+    })
+
+    it("stamps only stats_checked_at for a forbidden repo, never death", () => {
+        // We learned we cannot READ the repo, not that it is gone. Stamping is still
+        // mandatory: an untouched row leads the staleness ordering forever.
+        const patch = patchFor(row(), { kind: "forbidden", remaining: 4993 }, NOW)
+        expect(patch).toEqual({ stats_checked_at: NOW })
+    })
+
+    it("leaves an in-progress death confirmation untouched when a repo turns forbidden", () => {
+        // Absent keys preserve the stored values: a 404 confirmation already running must
+        // neither restart (missing_since reset) nor complete (gone_at stamped) because a
+        // token lost access midway.
+        const patch = patchFor(row({ missing_since: NOW }), { kind: "forbidden", remaining: 4993 }, DAY_LATER)
+        expect(patch).toEqual({ stats_checked_at: DAY_LATER })
+    })
+
+    it("resurrects a repo whose block was lifted", () => {
+        const patch = patchFor(row({ missing_since: NOW, gone_at: NOW }), ok(), DAY_LATER)
+        expect(patch).toMatchObject({ missing_since: null, gone_at: null, stars: 80 })
+    })
+})

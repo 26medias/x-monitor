@@ -69,6 +69,13 @@ function confirmedGone(missingSince: string, nowIso: string): boolean {
  * `not-found` stamps `stats_checked_at` (so the confirmation window falls out of the
  * staleness ordering for free) and records `missing_since` the first time. `gone_at` is
  * written once, on the second 404 at least 24h later, and never rewritten afterwards.
+ *
+ * `blocked` — a DMCA or ToS takedown, positively identified as such — takes that identical path rather than a shortcut
+ * to `gone_at`. Sharing it buys three things: no second code path that can stamp a repo
+ * dead on one observation, the same 24h grace for a block lifted overnight, and the same
+ * resurrection through the `ok` clause. Above all it stamps `stats_checked_at`, without
+ * which a permanently blocked repo keeps a NULL check time, leads the staleness ordering
+ * forever and starves everything behind it.
  */
 export function patchFor(row: RepoStateForPatch, result: StatsResult, nowIso: string): StatsPatch | null {
     if (result.kind === "ok") {
@@ -87,10 +94,10 @@ export function patchFor(row: RepoStateForPatch, result: StatsResult, nowIso: st
         return patch
     }
 
-    if (result.kind === "not-found") {
+    if (result.kind === "not-found" || result.kind === "blocked") {
         const patch: StatsPatch = { stats_checked_at: nowIso }
         if (row.missing_since === null) {
-            // First disappearance: record when, decide nothing.
+            // First disappearance or block: record when, decide nothing.
             patch.missing_since = nowIso
             return patch
         }
@@ -98,6 +105,16 @@ export function patchFor(row: RepoStateForPatch, result: StatsResult, nowIso: st
             patch.gone_at = nowIso
         }
         return patch
+    }
+
+    if (result.kind === "forbidden") {
+        // We reached GitHub and learned only that this token cannot read this repo — SAML
+        // enforcement, an org IP allow list, a PAT without access. That is a determinate
+        // answer, so it must stamp `stats_checked_at` or the row leads the staleness
+        // ordering forever and starves everything behind it. It is NOT evidence of death,
+        // so `missing_since` and `gone_at` are left exactly as they are: omitting the keys
+        // preserves a confirmation already in progress rather than restarting or ending it.
+        return { stats_checked_at: nowIso }
     }
 
     // rate-limited, auth-failed, transient: our fault or the network's, not the repo's.
